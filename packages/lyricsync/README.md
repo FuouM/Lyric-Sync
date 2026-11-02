@@ -107,6 +107,15 @@ lyricsync import ust <song> [--dry] [--json] # writes the singers' calibration f
 
 `import ust` runs every check of `user_input/ust.map.json` first. A failure names the lane, the lyric line and the UST note number, and nothing is written. `--dry` runs the checks and writes nothing. File formats: [docs/formats.md](docs/formats.md) (singers, UST files, placed notes, UST map, UST import). Complete workflow guide: [docs/multivocal-ust-workflow.md](docs/multivocal-ust-workflow.md).
 
+`export subs` and `retime` work on the calibration files of a song folder:
+
+```
+lyricsync export subs <song> --out <dir> [--format ttml|srt|ass|ytt|all] [--singer <id>|--all]   # subtitle files with a karaoke highlight
+lyricsync retime <song> --by <seconds> [--singer <id>|--all]                                       # shift every time of the calibration files
+```
+
+The cue model and the writers are pure functions in `lyricsync/formats`. See [docs/formats.md](docs/formats.md#subtitles-lyricsync-export-subs-song---out-dir).
+
 ## Accuracy
 
 Syllable-boundary error (mean of start and end error against hand-annotated timings, ms; lower is better) on three annotated songs (two English, one Japanese), 389 + 389 + 342 syllables. **Anchored** = every line's start and end pinned; **free** = nothing known.

@@ -81,6 +81,29 @@ Times are seconds. Syllables tile their word and words tile their line contiguou
 
 The JSON `beatsync` prints: `{ "v": 1, "model": "beat_this", "duration": 194.26, "bpm": 100, "beat_period": 0.6, "beats": [...], "downbeats": [...] }`. Only `beats` (strictly increasing seconds, at least 4) is required.
 
+## Fixed beat grid (`grid: fixed`, `lyricsync grid <song>`)
+
+A song with one constant tempo can skip the beat tracker. The tracker is a model. Its beats drift by tens of milliseconds from the true grid. A fixed grid has no error.
+
+Set this in `user_input/prompt.yaml`:
+
+```yaml
+grid: fixed          # "tracked" is the default
+nearest_bpm: 135     # the tempo
+first_downbeat_s: 0  # time of bar 1, in seconds. Default 0.
+```
+
+Run `lyricsync grid <song>`. It writes `generated/timing.ai.json` in the same schema as the tracker (`v`, `model`, `duration`, `bpm`, `beat_period`, `beats`, `downbeats`). `model` is `"fixed"`. It needs no model and no GPU. The wizard and the tempo re-fit of the editor write the same grid when the song says `grid: fixed`.
+
+- Beat `k` is at `first_downbeat_s + k * 60 / nearest_bpm`. Times are rounded to 1e-6 s. The tracker rounds to 1e-3 s.
+- `duration` is the length of the mix (`files.song`), rounded to 1e-3 s.
+- The grid has every beat in the song, up to the end of the mix. A beat up to 0.5 ms after `duration` still counts, because `duration` is rounded. A song of 170.667 s at 135 BPM has 385 beats (0 to 384) and 97 downbeats.
+- When `first_downbeat_s` is more than 0, the grid also has the beats before bar 1 (pickup beats), down to 0 s.
+- Bar 1 is a downbeat. Every 4th beat from it, forward and back, is a downbeat (4/4).
+- `tempo_changes` and `beat_pins` in the file are ignored. They stay in the file, so you can go back to `grid: tracked`.
+- A `grid` value other than `tracked` or `fixed` is an error. `lyricsync grid` on a song without `grid: fixed` is an error.
+- Calibration files, `generated/notes.json` and the other files that use the grid do not change by themselves. Run `lyricsync notes <song>` again to put the notes on the new grid.
+
 ## Render index (`generated/renders/index.json`)
 
 The tool that renders the UST files writes this file. The wav files are in the same folder. The editor reads them but does not write them.
@@ -156,6 +179,44 @@ The singers of the song. A UST belongs to the singer whose `voiceDir` is the UST
 
 UTAU files, Shift_JIS text. A lane's `ust` is the file name in `user_input/ust/`. The parser reads `Tempo` and `VoiceDir` of `[#SETTING]` and, of each `[#NNNN]` section, `Length` (ticks), `Lyric` and `NoteNum`. A note starts at the sum of the lengths of the notes before it. The lyric `R`, `r` or an empty lyric is a rest. Other sections and keys are ignored.
 
+## MIDI files (`lyricsync/formats`)
+
+`parseMidi(bytes)` reads a Standard MIDI file of format 0 or 1. It has no dependencies and no file access, so the browser can use it. Format 2 and SMPTE time division are errors.
+
+- `division` is the number of ticks per quarter note. `tempos` is the tempo map of all tracks, sorted, with an entry at tick 0 (120 BPM when the file has none). `timeSignatures` is sorted by tick. `midiTickToSeconds(midi, tick)` uses the tempo map.
+- Each track has `nameBytes`, `programs` (program changes with their channel), `notes`, `texts` and `endTick`.
+- A note has `channel` (0 to 15), `pitch`, `velocity`, `tick`, `endTick` and `drum`. `drum` is true on channel 10 (index 9). A note on with velocity 0 is a note off. Running status works. A note off closes the oldest open note of the same channel and pitch, so overlapping notes of one pitch pair first in, first out. A note that has no off ends at the end of its track.
+- Text events (text, copyright, track name, instrument, lyric, marker, cue) stay as bytes in `texts`. The file does not say which encoding it uses. `decodeMidiText(bytes, encoding?)` tries UTF-8 first and then Shift_JIS. Pass `encoding` (a `TextDecoder` label such as `gbk`) when you know it. `midiTrackName(track, encoding?)` decodes the track name.
+- `GM_PROGRAM_NAMES` names the 128 General MIDI programs. `midiDrumRole(key)` gives the role of a drum key: kick (35, 36), snare (37 to 40), hat (42, 44, 46), tom, crash, ride or other.
+
+## MIDI notes (`lyricsync midi <song> --file <mid> --out <file>`)
+
+The command puts the notes of a MIDI file on the song beat grid. It never writes into the song folder unless you pass a file in it as `--out`.
+
+| Option | Meaning |
+|---|---|
+| `--file` | The MIDI file. |
+| `--out` | The JSON file to write. |
+| `--offset-beats` | Song beats added to every MIDI beat. Default 0. |
+| `--bpm` | Time of a beat = beat * 60 / bpm, instead of the beat grid. |
+| `--encoding` | The text encoding of the track names (a `TextDecoder` label). |
+
+A MIDI tick is a musical position. Song beat = tick / division + offset. The MIDI tempo is not used. `start` and `end` are `beatTime` of the song beat grid (`generated/timing.ai.json`), or beat * 60 / bpm with `--bpm`. A note that starts before beat 0 or after the song end is dropped and counted in `dropped`.
+
+```json
+{ "v": 1, "source": "song.mid", "offsetBeats": 16, "grid": "beats", "division": 96, "midiBpm": [135],
+  "tracks": [ { "track": 5, "name": "bass", "channels": [15], "programs": [{ "program": 39, "name": "Synth Bass 2" }], "notes": 663 } ],
+  "dropped": 0,
+  "notes": [
+    { "track": 19, "channel": 10, "program": null, "role": "kick", "pitch": 36, "velocity": 99,
+      "beat": 16, "endBeat": 16.25, "start": 7.1111, "end": 7.1778 }
+  ] }
+```
+
+- `channel` is 1 to 16. `program` is the General MIDI program in force on the channel at the note start (0 to 127), and null for drums. `role` is the drum role of the key, and null for a pitched note.
+- `beat` and `endBeat` are song beats. `start` and `end` are seconds. All four are rounded to 1e-6.
+- Notes are sorted by `start`, then track, then pitch.
+
 ## Placed notes (`generated/notes.json`)
 
 `lyricsync notes <song>` writes this file. It lists every sung UST note that a placed clip plays, for the video.
@@ -210,6 +271,31 @@ For each singer with mapped lanes, the import writes the singer's calibration fi
 - Word and line bounds come from their syllables. Lines are sorted by start. `method` is `"ust"`.
 - The lead singer's file gets the sections of the map. The files of the other singers have no sections.
 - The import overwrites the calibration files of the singers with mapped lanes and does not touch other files. A failed check or a syllable without a placed note stops the import before it writes a file. `--dry` runs every check and writes nothing.
+
+## Subtitles (`lyricsync export subs <song> --out <dir>`)
+
+The command writes subtitle files from the calibration files. It never writes into the song folder unless you pass that folder as `--out`.
+
+| Option | Meaning |
+|---|---|
+| `--format` | `ttml`, `srt`, `ass`, `ytt` or `all`. A comma list also works. Default `ass`. |
+| `--singer <id>` | The calibration file of one singer. |
+| `--all` | Every singer, the lead first. |
+| none of the two | The lead. |
+| `--lang <code>` | The `xml:lang` of TTML. Default `und`. |
+
+Each file is `<song>.<singer>.<format>`. With `--all`, ASS and YTT also get `<song>.all.<format>`. In that file each singer has one row of the screen, the lead lowest. The lines of two singers may overlap in time. SRT and TTML have no rows, so they stay one file per singer.
+
+A line shows 0.25 s before its first syllable and 0.7 s after its last. The syllable that is sung now is yellow (`#FFD84A`), the syllables before it are white and the syllables after it are grey. A subtitle file has no running highlight, so every change of state is its own cue. Times are whole centiseconds. A cue that touches the next one keeps the same time as it. The syllables of one word are shown as one word, and a space goes between words. A syllable written `(o)` is only for the timing and is not shown.
+
+- **ASS**: one `Style` for each singer. The cue text has an inline colour for each state. A backslash, `{` and `}` in the lyrics are escaped.
+- **YTT**: YouTube timed text (srv3). It has one `pen` for each colour and one `wp` (window position) for each singer.
+
+The writers are pure functions in `lyricsync/formats` (`buildCues`, `toSrt`, `toTtml`, `toAss`, `toYtt`). The pve command `pve subs` uses them too.
+
+## Retime (`lyricsync retime <song> --by <seconds>`)
+
+The command adds one constant to every time of the calibration files: sections, lines, words and syllables. Pins, text, flags and other fields stay as they are. `generated/` and the cache stay as they are. `--singer <id>` or `--all` choose the files (default: the lead). A negative shift needs the form `--by=-0.5`. A shift that moves any time below 0 is an error, and then no file is written. Run `prepare` after the shift when the audio changed.
 
 ## Training manifest
 

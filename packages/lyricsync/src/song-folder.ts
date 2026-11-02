@@ -82,6 +82,15 @@ export interface SongStems {
   other: string[];
 }
 
+/** How the beat grid is made: by the beat tracker, or as a constant tempo (see fixed-grid.ts). */
+export type GridMode = 'tracked' | 'fixed';
+
+function gridMode(value: unknown, file: string): GridMode {
+  if (value === undefined || value === null || value === 'tracked') return 'tracked';
+  if (value === 'fixed') return 'fixed';
+  throw new Error(`${file}: grid must be "tracked" or "fixed".`);
+}
+
 /** user_input/prompt.yaml, with file names resolved to absolute paths. Files are not checked for existence. */
 export interface SongPrompt {
   projectCode: string | null;
@@ -98,6 +107,8 @@ export interface SongPrompt {
   /** beat_pins: beat number `beat` (0 = the first beat) is at `at` seconds, set by dragging bar lines in the editor. Empty when none is fixed. */
   beatPins: BeatPin[];
   firstDownbeat: number | null;
+  /** `grid` of prompt.yaml: "tracked" (default, the beat tracker) or "fixed" (a constant tempo from nearest_bpm and first_downbeat_s; tempo_changes and beat_pins are ignored). */
+  grid: GridMode;
 }
 
 /** generated/timing.ai.json (beatsync output). */
@@ -120,6 +131,7 @@ export interface PromptManifest {
   /** Fixed beats (see SongPrompt.beatPins). */
   beatPins: BeatPin[];
   firstDownbeat: number | null;
+  grid: GridMode;
 }
 
 export interface SongInputs {
@@ -321,6 +333,7 @@ export function readSongPrompt(dir: string): SongPrompt {
     tempoChanges: tempoChanges(prompt.tempo_changes, promptFile),
     beatPins: beatPins(prompt.beat_pins, promptFile),
     firstDownbeat: isNumber(prompt.first_downbeat_s) ? prompt.first_downbeat_s : null,
+    grid: gridMode(prompt.grid, promptFile),
   };
 }
 
@@ -397,7 +410,7 @@ export function readFeatures(dir: string): FeaturesDocument {
 export function readPromptManifest(roots: SongsRoots, id: string): PromptManifest {
   const prompt = readSongPrompt(existingSongDir(roots, id));
   if (!fs.existsSync(prompt.mixPath)) throw new Error(`Full mix not found: ${prompt.mixPath}`);
-  return { songPath: prompt.mixPath, nearestBpm: prompt.nearestBpm, tempoChanges: prompt.tempoChanges, beatPins: prompt.beatPins, firstDownbeat: prompt.firstDownbeat };
+  return { songPath: prompt.mixPath, nearestBpm: prompt.nearestBpm, tempoChanges: prompt.tempoChanges, beatPins: prompt.beatPins, firstDownbeat: prompt.firstDownbeat, grid: prompt.grid };
 }
 
 /** The lyricsync inputs of song `id`: lyrics contract, language, vocal and beat grid. */
