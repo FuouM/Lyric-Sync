@@ -81,6 +81,136 @@ Times are seconds. Syllables tile their word and words tile their line contiguou
 
 The JSON `beatsync` prints: `{ "v": 1, "model": "beat_this", "duration": 194.26, "bpm": 100, "beat_period": 0.6, "beats": [...], "downbeats": [...] }`. Only `beats` (strictly increasing seconds, at least 4) is required.
 
+## Render index (`generated/renders/index.json`)
+
+The tool that renders the UST files writes this file. The wav files are in the same folder. The editor reads them but does not write them.
+
+```json
+{ "v": 1, "tool": "utau", "toolVersion": "1.0", "sampleRate": 44100,
+  "renders": [
+    { "ust": "verse1.ust", "wav": "verse1.wav", "singer": "teto", "fallback": false,
+      "tempo": 120, "ticks": 7680, "leadSamples": 2205, "seconds": 16.05, "ustSha256": "..." } ] }
+```
+
+- `leadSamples` is the number of samples before UST tick 0 in the wav.
+- `fallback` is true when the tool used a fallback singer.
+- Each `ust` occurs one time only.
+
+## Placements (`user_input/placements.json`)
+
+The user sets this file in the lyrics editor. Each rendered vocal track is a lane. A lane holds clips. A clip is one piece of the render at one position on the song beat grid.
+
+```json
+{ "v": 2, "lanes": [ { "id": "verse1#1", "ust": "verse1.ust", "block": "nannen mae ka no koto deshita", "clips": [
+  { "id": "verse1#1/1", "atBeat": 32, "from": -48, "to": 960 },
+  { "id": "verse1#1/2", "atBeat": 40, "from": 960, "to": 3840 }
+] } ] }
+```
+
+Lane fields:
+
+- `id` is unique. The default id is the UST file name without `.ust`, then `#1` (`verse1#1`). A second copy of the same render gets `#2`.
+- `ust` must be a `ust` of the render index.
+- `block` is the first line (romaji, as in the singer's lyrics file) of the lyric block that the lane sings. Empty (`""`) means that the lane sings no lyrics.
+- `clips` is the list of clips. It can be empty.
+
+Clip fields:
+
+- `id` is unique in the lane. The first clip is `<laneId>/1`. A split gives the new clip `<laneId>/<n>`, where `n` is 1 more than the highest `n` in the lane.
+- `atBeat` is the beat of the song beat grid where UST tick 0 of this clip is. It can be a fraction. `null` means that the clip is parked: it is silent and not on the timeline.
+- `from` and `to` are UST ticks of the render. The clip plays ticks `from` to `to` (`to` is not included). `from` must be less than `to`. They can be fractions.
+- `from` and `to` must be in the wav: from `min = -leadSamples / samplesPerTick` to `max = (seconds * sampleRate - leadSamples) / samplesPerTick`. Negative ticks are the lead-in before tick 0. The lead-in holds the first consonant.
+
+Other rules:
+
+- When the file is absent, each render gets one lane with one parked clip from `min` to `max` (the full wav).
+- Unknown fields stay in the file when the editor writes it.
+- An error names the file, the lane index, the clip index and the field.
+
+Tick mapping (480 ticks per quarter note, at the render tempo):
+
+- `secPerTick = 60 / tempo / 480`. `samplesPerTick = secPerTick * sampleRate`.
+- Tick `t` is at sample `leadSamples + t * samplesPerTick` of the wav.
+
+Clip time: `tick0 = beatTime(atBeat)`. `beatTime` uses the `beats` of `generated/timing.ai.json`. Between two beats, it interpolates linearly. Before the first beat and after the last beat, it extrapolates linearly. The clip starts at `tick0 + from * secPerTick` and stops at `tick0 + to * secPerTick`. In a clip, the render tempo does not change. The anchor of a clip is tick `max(from, 0)`: tick 0 when the clip holds it, else the clip start (a cut after tick 0). When the editor moves a clip, it snaps the time `T` of the anchor and sets `atBeat = beatOf(T - anchor * secPerTick)`, where `beatOf` is the inverse of `beatTime`. So with beat or bar snap, a clip that holds tick 0 gets an integer `atBeat`.
+
+## Singers (`user_input/singers.json`)
+
+The singers of the song. A UST belongs to the singer whose `voiceDir` is the UST `VoiceDir`.
+
+```json
+{ "v": 1, "singers": [
+  { "id": "te", "voiceDir": "重音テト音声ライブラリー", "lead": true },
+  { "id": "ko", "voiceDir": "koronba_04c" }
+] }
+```
+
+- `id` matches `[a-z0-9_]+` and is unique.
+- `voiceDir` is the UST `VoiceDir` without `%VOICE%`. It is unique.
+- Exactly one singer has `"lead": true`.
+- Files of a singer: the lead uses `user_input/lyrics.txt` (lyrics) and `user_input/lyrics.calibrated.json` (calibration). Each other singer uses `user_input/lyrics.<id>.txt` and `user_input/lyrics.calibrated.<id>.json`.
+- A UST with a `VoiceDir` that is not in the list has no singer. Its notes go to `generated/notes.json` with `"singer": null`. It cannot carry lyrics.
+- The lyrics files use the plain text syntax of this page in Japanese romaji: `|` splits syllables, `+` joins two syllables for display, `[Section]` headers. Each syllable is one mora.
+
+## UST files (`user_input/ust/*.ust`)
+
+UTAU files, Shift_JIS text. A lane's `ust` is the file name in `user_input/ust/`. The parser reads `Tempo` and `VoiceDir` of `[#SETTING]` and, of each `[#NNNN]` section, `Length` (ticks), `Lyric` and `NoteNum`. A note starts at the sum of the lengths of the notes before it. The lyric `R`, `r` or an empty lyric is a rest. Other sections and keys are ignored.
+
+## Placed notes (`generated/notes.json`)
+
+`lyricsync notes <song>` writes this file. It lists every sung UST note that a placed clip plays, for the video.
+
+```json
+{ "v": 1, "notes": [
+  { "lane": "te_0#2", "clip": "te_0#2/1", "ust": "te_0.ust", "singer": "te", "idx": 5,
+    "kana": "し", "pitch": 62, "beat": 239.25, "start": 106.33, "end": 106.44 }
+] }
+```
+
+- A note at tick `t` with length `l` counts when a placed clip of its lane holds `t` (`from <= t < to`). When two clips of the lane hold it, the clip with the lowest index has it.
+- `beat = atBeat + t / 480`. `start = beatTime(beat)`. `end = beatTime(atBeat + min(t + l, to) / 480)`: a note stops at the clip end.
+- `idx` is the UST note number (`[#NNNN]`). `kana` is the UST lyric, `pitch` the `NoteNum`. Rests are not listed.
+- `beat`, `start` and `end` are rounded to 1e-6. The notes are sorted by `start`, then by lane id.
+
+## UST map (`user_input/ust.map.json`)
+
+Written by hand. It maps the sung UST notes of each lane to the syllables of the singer's lyrics file.
+
+```json
+{ "v": 1,
+  "lanes": {
+    "te_a_1#1": [
+      { "line": 0, "notes": [["な", "na"], ["ん", "n"], ["ね", "ne"], ["ん", "n"], ["ま", "ma"], ["え", "~"], ["ぎ", "gi", "t"]] }
+    ]
+  },
+  "sections": [{ "name": "Intro", "bar": 1 }, { "name": "Verse 1", "bar": 9 }]
+}
+```
+
+- The key is a lane id of `placements.json`. Only lanes with a `block` occur. The singer of the lane is the singer of its UST.
+- Each entry covers one line of the singer's lyrics file. `line` is the 0-based index among the lyric lines (section headers and blank lines do not count).
+- `notes` has one row per sung note of the lane's UST (rests are skipped), in order: `[ustKana, target, ...]`. `ustKana` is the UST note lyric.
+- A target is the next syllable of the line, as written in the lyrics file. `"~"`: the note continues the syllable before it (a held vowel, a melisma). `"_"`: the note is not a syllable (a filler). `"~"` and `"_"` are valid only as the single target of a row.
+- A row with several targets: one note sings several consecutive syllables of the line (a closure, a long vowel, two vowels across a word gap). The targets can cross a word gap.
+- `sections` (optional): 1-based bars on the song grid (`downbeats` of `generated/timing.ai.json`, bar 1 = the first downbeat), in increasing order. Each section ends where the next starts, the last at the song end (`duration`).
+
+Checks (`lyricsync import ust`). Each failure names the lane, the line and the UST note number:
+
+- Every `ustKana` equals the lyric of the UST note at that position.
+- Every target equals the next syllable of the line, in order. Every syllable of the line is used exactly once.
+- Every sung note of the UST is listed exactly once, over the entries of the lane.
+- Every lyric line of a singer with mapped lanes is mapped by exactly one lane.
+
+## UST import (`lyricsync import ust <song>`)
+
+For each singer with mapped lanes, the import writes the singer's calibration file (`lyrics.calibrated.json` format) from the placed notes (see Placed notes) and the map:
+
+- A syllable starts at the start of its first placed note and ends at the end of its last placed note, `"~"` notes included.
+- A note of a row with several targets is split evenly over those syllables, in order. These syllables get `sylCalibrated: false`. Every other syllable gets `sylCalibrated: true`. `calibrated` of a word or a line is not set.
+- Word and line bounds come from their syllables. Lines are sorted by start. `method` is `"ust"`.
+- The lead singer's file gets the sections of the map. The files of the other singers have no sections.
+- The import overwrites the calibration files of the singers with mapped lanes and does not touch other files. A failed check or a syllable without a placed note stops the import before it writes a file. `--dry` runs every check and writes nothing.
+
 ## Training manifest
 
 See [training.md](training.md).

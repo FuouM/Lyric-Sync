@@ -11,6 +11,7 @@ import { loadTrainingSongs, writeTrainedWeights } from './train/songs.ts';
 import { trainMode } from './train/train.ts';
 import type { BeatSource } from './workspace/manifest.ts';
 import type { Language, LineReview } from './types.ts';
+import { songNotes, songUstImport } from './ust-song.ts';
 
 const HELP = `lyricsync - singing-voice lyrics timing (vocal stem + lyrics -> word/syllable lyrics.json)
 
@@ -37,6 +38,10 @@ Commands
                    --list                 show current anchors
   status <ws>    Workspace state.
   run <ws>       init + prepare + solve in one go (init options, plus: --out <file>, --method <...>, --anchors-from <file> --level <...>).
+  notes <song>   Write <song>/generated/notes.json: every UST note that a placed clip plays (user_input/placements.json), on the
+                 song beat grid (generated/timing.ai.json), with its singer (user_input/singers.json).
+  import ust <song>  Write the singers' calibration files from the placed UST notes and user_input/ust.map.json. Every map
+                 check runs first; a failure names the lane, the lyric line and the UST note.   [--dry: check, write nothing]
   train <manifest.json>  (developers) Fit anchored + free DP weights on annotated songs: --out-dir <dir> [--held-out-dir <dir>]
                  [--epochs 3] [--lr 0.1] [--l2 0.2] [--tau-ms 4]. See docs/training.md.
   version
@@ -145,6 +150,7 @@ async function main(argv: string[]): Promise<number> {
       method: { type: 'string' },
       'no-snap': { type: 'boolean' },
       device: { type: 'string' },
+      dry: { type: 'boolean' },
     },
   });
   if (values.help) {
@@ -198,7 +204,62 @@ async function main(argv: string[]): Promise<number> {
     );
   };
 
+  const songFolder = (arg: string | undefined): string => {
+    if (arg === undefined) throw new UsageError(`"${command}" needs a song folder.`);
+    const song = path.resolve(arg);
+    if (!fs.existsSync(path.join(song, 'user_input'))) throw new UsageError(`${song} is not a song folder (no user_input/).`);
+    return song;
+  };
+  const writeJson = (file: string, data: unknown): void => fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+
   switch (command) {
+    case 'notes': {
+      const song = songFolder(dir);
+      const doc = songNotes(song);
+      const file = path.join(song, 'generated', 'notes.json');
+      writeJson(file, doc);
+      const lanes = new Map<string, { notes: number; first: number; last: number }>();
+      for (const n of doc.notes) {
+        const l = lanes.get(n.lane) ?? { notes: 0, first: n.start, last: n.start };
+        l.notes++;
+        l.first = Math.min(l.first, n.start);
+        l.last = Math.max(l.last, n.start);
+        lanes.set(n.lane, l);
+      }
+      const perLane = [...lanes].map(([lane, l]) => ({ lane, ...l }));
+      emit(
+        { out: file, notes: doc.notes.length, lanes: perLane },
+        `Wrote ${file}: ${doc.notes.length} notes.\n${perLane.map((l) => `  ${l.lane}: ${l.notes} notes, ${l.first.toFixed(3)} s to ${l.last.toFixed(3)} s`).join('\n')}`,
+      );
+      return 0;
+    }
+    case 'import': {
+      if (dir !== 'ust') throw new UsageError(`Unknown import format "${dir}": only "ust" is supported.`);
+      const song = songFolder(positionals[1]);
+      const dry = values.dry === true;
+      const files = songUstImport(song);
+      if (!dry) for (const f of files) writeJson(path.join(song, f.file), f.doc);
+      const report = files.map((f) => {
+        const flags = f.doc.lines.flatMap((l) => l.words.flatMap((w) => w.sylCalibrated ?? w.syl.map(() => false)));
+        const pinned = flags.filter(Boolean).length;
+        return {
+          singer: f.singer,
+          file: f.file,
+          lines: f.doc.lines.length,
+          syllables: flags.length,
+          pinned,
+          unpinned: flags.length - pinned,
+          sections: f.doc.sections.length,
+          first: f.doc.lines[0] ? [f.doc.lines[0].start, f.doc.lines[0].end] : null,
+          last: f.doc.lines.at(-1) ? [f.doc.lines.at(-1)!.start, f.doc.lines.at(-1)!.end] : null,
+        };
+      });
+      emit(
+        { dry, files: report },
+        `${dry ? 'Check passed; would write' : 'Wrote'}:\n${report.map((r) => `  ${r.file} (${r.singer}): ${r.lines} lines, ${r.syllables} syllables (${r.pinned} pinned, ${r.unpinned} unpinned), ${r.sections} sections`).join('\n')}`,
+      );
+      return 0;
+    }
     case 'init':
       initFromOptions(true);
       return 0;

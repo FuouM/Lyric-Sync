@@ -4,8 +4,8 @@
 // beats, which costs milliseconds, so the editor can move a tempo change and see the grid follow.
 //   trackSongBeats   the beats of a song from its logits (the wizard build and the re-fit use it)
 //   readTempoMap     the tempo map (and beat pins) of a song
-//   refitTempoMap    sets a new tempo map: re-fits the beats and rewrites generated/timing.ai.json, lyricsync/evidence/beats.json
-//                    (what the editor reads) and prompt.yaml
+//   refitTempoMap    sets a new tempo map: re-fits the beats and rewrites generated/timing.ai.json (what the editor reads),
+//                    lyricsync/evidence/beats.json and prompt.yaml
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { BeatTracker, beatsFromLogits, checkBeatPins, checkTempoChanges, type BeatAnalysis, type BeatLogits, type BeatPin, type TempoChange } from "../../../beatsync/src/index.ts";
