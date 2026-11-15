@@ -281,4 +281,3 @@ export function importUst(input: UstImportInput, notes: readonly PlacedNote[], g
   if (missing.length > 0) throw new Error(`UST import failed: ${missing.length} syllables have no placed note:\n${missing.join("\n")}`);
   return files;
 }
-
