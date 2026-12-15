@@ -32,11 +32,15 @@ export type { AnchorSummary, ImportLevel, ImportOptions, ImportSummary } from '.
 
 export {
   approximateEnglishPhonemes,
+  convertJapaneseLyrics,
   dictionaryG2P,
   EN_VOWEL_PHONES,
   formatPhonemeSuggestion,
+  japaneseLyricsToRomaji,
   lintLyricsText,
+  loadMecariReader,
   lyricsSectionOutline,
+  MecariReader,
   parseLyricsJson,
   parseLyricsText,
   parseStoredDefinition,
@@ -48,7 +52,7 @@ export {
   syllabifyEnglish,
   syllabifyJapanese,
 } from './lyrics/index.ts';
-export type { AutoSplitNote, LyricsIssue, ParsedLyrics, Pronunciations, SectionOutline, SylJoins } from './lyrics/index.ts';
+export type { AutoSplitNote, JapaneseReader, KanaConversion, KanaLineChange, KanaWord, LyricsIssue, ParsedLyrics, Pronunciations, SectionOutline, SylJoins } from './lyrics/index.ts';
 
 export { alignAnchoredLines, computeQueries, extractEvidence, loadEvidence, readBoundaryConfig, saveEvidence } from './evidence/index.ts';
 export type { ExtractOptions } from './evidence/index.ts';

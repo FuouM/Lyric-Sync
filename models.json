@@ -61,6 +61,14 @@
       "asset": "lyricsync.swift-f0.swift_f0.onnx",
       "sha256": "6385e8c2ebc3872e82c9ff5946228de44cd3be77a750ea53698b7dbfe94b0a22",
       "size": 135090
+    },
+    {
+      "path": "packages/lyricsync/models/mecari/mecari_prons.bin.xz",
+      "asset": "lyricsync.mecari.mecari_prons.bin.xz",
+      "sha256": "c013b553e07ad08162434b6b8ae463d26247989891f819c89e9ad13f37e5bad5",
+      "size": 15010172,
+      "url": "https://github.com/google/mecari/releases/download/models-20261212/mecari_prons.bin.xz",
+      "optional": true
     }
   ]
 }

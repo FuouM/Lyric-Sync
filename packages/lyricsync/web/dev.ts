@@ -10,6 +10,8 @@
 //   POST /api/wizard/check { text, language, pronunciations }   lints lyrics: every word problem (unknown words), or counts,
 //                                          sections and automatic syllable splits. Always 200; `ok` says whether they are usable.
 //   POST /api/wizard/pronounce { language, input }   phones for a hand-added pronunciation ("sounds like" words, or phones).
+//   POST /api/wizard/kana { text }       Japanese lyrics in kanji/kana -> romaji (server/wizard.ts convertJapanese): { ok, text,
+//                                          changed: [{ lineNo, before, after, foreign }] } or { ok: false, error }.
 //   POST /api/wizard/create  (multipart: id, language, bpm, exactBpm ("1": grid: fixed), tempoChanges (JSON [{at, bpm}]), firstDownbeat, lyrics, pronunciations, mix, vocal)   new song + build.
 //   POST /api/wizard/resume { id }        continues a failed build.
 //   GET  /api/wizard/job                  the current or last build: state and log.
@@ -34,7 +36,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createServer, type Plugin } from "vite";
 import { handleRealign } from "./server/realign.ts";
-import { checkLyrics, createSong, currentJob, parsePronunciations, resumeSong } from "./server/wizard.ts";
+import { checkLyrics, convertJapanese, createSong, currentJob, parsePronunciations, resumeSong } from "./server/wizard.ts";
 import { parseTempoChanges, parseTempoMap, readTempoMap, refitTempoMap, SongNotFoundError } from "./server/beats.ts";
 import { listProjectDir, ProjectFileError, readProjectFile, writeProjectFile } from "./server/project-files.ts";
 import { analysedSplits, currentReanalyzeJob, parseSplitLines, reanalyze, updateLyrics } from "./server/syllables.ts";
@@ -230,6 +232,11 @@ const localApi: Plugin = {
           } catch (e: unknown) {
             return send(res, 200, { ok: false, error: e instanceof Error ? e.message : String(e) });
           }
+        }
+        if (route === "POST /kana") {
+          const body: unknown = await (await toRequest(req)).json();
+          if (!isRecord(body) || typeof body.text !== "string") return send(res, 400, { error: "BAD_REQUEST", message: "Needs text." });
+          return send(res, 200, await convertJapanese(body.text));
         }
         if (route === "GET /suggest") {
           const url = new URL(`http://localhost${req.url ?? "/"}`);

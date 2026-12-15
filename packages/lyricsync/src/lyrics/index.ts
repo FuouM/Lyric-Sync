@@ -8,3 +8,6 @@ export { dictionaryG2P, pronounceAs, EN_VOWEL_PHONES } from './dictionary.ts';
 export { HubertG2P } from './g2p.ts';
 export type { G2PResult } from './g2p.ts';
 export { approximateEnglishPhonemes, formatPhonemeSuggestion } from './phoneme-suggest.ts';
+export { convertJapaneseLine, convertJapaneseLyrics, hasJapaneseScript, kanaMorae, lyricWord, MecariReader, MECARI_MODEL_ID, plainRomaji, toHiragana } from './kana.ts';
+export type { JapaneseReader, KanaConversion, KanaLineChange, KanaWord, MecariWasmFactory, MecariWasmModule, Mora } from './kana.ts';
+export { japaneseLyricsToRomaji, loadMecariReader, MECARI_FILES } from './kana-node.ts';

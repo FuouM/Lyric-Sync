@@ -39,7 +39,7 @@ import {
 } from "../../src/index.ts";
 import type { BeatsDocument, ConsensusLine } from "../../src/index.ts";
 import { isRecord, isStringArray } from "../../src/guards.ts";
-import { dictionaryG2P } from "../../src/lyrics/index.ts";
+import { dictionaryG2P, japaneseLyricsToRomaji, type KanaConversion } from "../../src/lyrics/index.ts";
 import { findSongDir, readPromptManifest, readSongPrompt, SONG_ID_RE, songDir, songFolderPaths, songInputs, type GridMode, type SongsRoots } from "../../src/song-folder.ts";
 
 export interface WizardJob {
@@ -103,6 +103,20 @@ export function checkLyrics(text: string, language: Language, pronunciations: Pr
 }
 
 /** Validates hand-added pronunciations: keys as pronunciationKey makes them, phones from the dictionary's inventory. */
+export type JapaneseConversionResult = ({ ok: true } & KanaConversion) | { ok: false; error: string };
+
+// "Convert from Japanese text": kanji/kana lines -> romaji the wizard can check (src/lyrics/kana.ts, Mecari's WebAssembly
+// build). Lines already in romaji, comments, [Sections] and @pronunciations are kept as they are.
+export async function convertJapanese(text: string): Promise<JapaneseConversionResult> {
+  try {
+    return { ok: true, ...(await japaneseLyricsToRomaji(text)) };
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    const missing = /Model file is missing|ENOENT|Cannot find module/i.test(msg);
+    return { ok: false, error: missing ? `The Japanese reader (Mecari) isn't downloaded yet: run "bun run fetch-models" at the repository root, then try again. ${msg}` : msg };
+  }
+}
+
 export function parsePronunciations(raw: unknown, language: Language): Pronunciations {
   if (!isRecord(raw)) throw new Error("Pronunciations must be an object of word -> phones.");
   const inventory = dictionaryG2P(language).phoneSet();
