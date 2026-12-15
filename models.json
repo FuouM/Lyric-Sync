@@ -63,6 +63,20 @@
       "size": 135090
     },
     {
+      "path": "packages/lyricsync/models/mecari/mecari_wasm_wrapper.cjs",
+      "asset": "lyricsync.mecari.mecari_wasm_wrapper.cjs",
+      "sha256": "fbe89a8e06d1f5d9e489d2cc743d406f877d68fb1ed5dcecf58fca666ed03bc9",
+      "size": 122851,
+      "optional": true
+    },
+    {
+      "path": "packages/lyricsync/models/mecari/mecari_wasm_wrapper.wasm",
+      "asset": "lyricsync.mecari.mecari_wasm_wrapper.wasm",
+      "sha256": "22825d33739ccd8ba2867597f693bc5cee14c9f42ec29c9b1d7287e093bef61c",
+      "size": 3898477,
+      "optional": true
+    },
+    {
       "path": "packages/lyricsync/models/mecari/mecari_prons.bin.xz",
       "asset": "lyricsync.mecari.mecari_prons.bin.xz",
       "sha256": "c013b553e07ad08162434b6b8ae463d26247989891f819c89e9ad13f37e5bad5",
