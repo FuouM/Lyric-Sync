@@ -113,7 +113,7 @@ export async function convertJapanese(text: string): Promise<JapaneseConversionR
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
     const missing = /Model file is missing|ENOENT|Cannot find module/i.test(msg);
-    return { ok: false, error: missing ? `The Japanese reader (Mecari) isn't downloaded yet: run "bun run fetch-models" at the repository root, then try again. ${msg}` : msg };
+    return { ok: false, error: missing ? `The Japanese reader (Mecari) isn't downloaded yet: run "bun run fetch-models" at the repository root, then try again.` : msg };
   }
 }
 
