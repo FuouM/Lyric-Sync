@@ -118,7 +118,7 @@ const doc = await computeFeatures('song.wav', { vocal: ['vocal.wav'] }, { kick: 
   4. Peak: a local maximum of the rise, at least 6 dB above the median rise of the 0.5 s around it, with a level of at least -30 dB.
   5. Time: the first frame after the lowest level before the peak where the level is 3 dB above that lowest level (the attack).
   6. Minimum gap: 70 ms for `kick` and `snare`, 40 ms for `hat`. Inside the gap, only the onset with the larger rise stays.
-  7. Strength: the peak amplitude after the attack minus the amplitude before it, divided by the largest value of the stem.
+  7. Strength: the peak amplitude of the hit in the 30 ms after its attack (its own level, also over the ringing tail of the hit before it), divided by the largest value of the stem.
 
 ## Model Details
 

@@ -374,8 +374,7 @@ export function readCalibratedLyrics(dir: string, singerId?: string): Calibratio
 }
 
 const MIX_ENVELOPES = ['rms', 'low', 'mid', 'high'] as const;
-const STEM_ENVELOPES = ['vocal', 'drums', 'bass', 'other'] as const;
-const ONSET_KEYS = ['kick', 'snare', 'hat', 'vocal'] as const;
+const FEATURE_KEY_RE = /^[a-z][a-z0-9_]*$/;
 
 /**
  * Reads and checks generated/features.json of the song folder `dir` (v1). The mix envelopes must be present.
@@ -390,14 +389,14 @@ export function readFeatures(dir: string): FeaturesDocument {
   const { envelopes, onsets } = raw;
   let length = -1;
   for (const [key, env] of Object.entries(envelopes)) {
-    if (!(MIX_ENVELOPES as readonly string[]).includes(key) && !(STEM_ENVELOPES as readonly string[]).includes(key)) throw new Error(`${file}: unknown envelope "${key}".`);
+    if (!FEATURE_KEY_RE.test(key)) throw new Error(`${file}: invalid envelope key "${key}".`);
     if (!Array.isArray(env) || !env.every((v) => isNumber(v) && v >= 0 && v <= 1)) throw new Error(`${file}: envelopes.${key} must be numbers in 0..1.`);
     if (length !== -1 && env.length !== length) throw new Error(`${file}: envelopes.${key} has ${env.length} frames, the others ${length}.`);
     length = env.length;
   }
   for (const key of MIX_ENVELOPES) if (!(key in envelopes)) throw new Error(`${file}: envelopes.${key} is missing.`);
   for (const [key, list] of Object.entries(onsets)) {
-    if (!(ONSET_KEYS as readonly string[]).includes(key)) throw new Error(`${file}: unknown onset key "${key}".`);
+    if (!FEATURE_KEY_RE.test(key)) throw new Error(`${file}: invalid onset key "${key}".`);
     if (!Array.isArray(list) || !list.every((o) => Array.isArray(o) && o.length === 2 && isNumber(o[0]) && isNumber(o[1]) && o[1] >= 0 && o[1] <= 1)) {
       throw new Error(`${file}: onsets.${key} must be [time s, strength 0..1] pairs.`);
     }

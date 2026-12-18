@@ -70,6 +70,17 @@ async function featuresMain(args: string[]): Promise<void> {
       }
       if (stemKey) (stems[stemKey] ??= []).push(path.resolve(val));
       else (onsetStems[onsetKey!] ??= []).push(path.resolve(val));
+    } else if (arg === '--stem' || arg === '--onset') {
+      const val = args[++i];
+      const eq = val?.indexOf('=') ?? -1;
+      if (!val || eq <= 0) {
+        console.error(`Error: ${arg} requires <name>=<file>`);
+        process.exit(2);
+      }
+      const k = val.slice(0, eq).trim();
+      const f = path.resolve(val.slice(eq + 1));
+      if (arg === '--stem') (stems[k] ??= []).push(f);
+      else (onsetStems[k] ??= []).push(f);
     } else if (arg === '--out') {
       const val = args[++i];
       if (!val) {
