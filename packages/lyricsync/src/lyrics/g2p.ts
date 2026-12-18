@@ -19,7 +19,7 @@ export class HubertG2P {
 
   constructor(language: string | null = 'en', dictPath?: string, options: { preservePhoneCase?: boolean; prefixLanguage?: boolean } = {}) {
     this.language = language ?? 'en';
-    this.preservePhoneCase = options.preservePhoneCase ?? false;
+    this.preservePhoneCase = options.preservePhoneCase ?? (this.language === 'ja');
     this.prefixLanguage = options.prefixLanguage ?? (language !== null && options.prefixLanguage !== false);
     if (dictPath) {
       this.loadDictionary(dictPath);
@@ -84,7 +84,7 @@ export class HubertG2P {
 
     while (rem.length > 0) {
       // Check for geminate consonant closure ('cl' for double letters like 'tt', 'kk', 'pp', 'ss')
-      if (rem.length >= 2 && rem[0] === rem[1] && !'aeiou'.includes(rem[0]!)) {
+      if (rem.length >= 2 && rem[0] === rem[1] && !'aeioun'.includes(rem[0]!)) {
         phones.push('cl');
         rem = rem.substring(1);
         continue;
@@ -185,7 +185,7 @@ export class HubertG2P {
     let rem = word.toLowerCase();
     const out: Array<{ text: string; phones: string[] }> = [];
     while (rem.length > 0) {
-      if (rem.length >= 2 && rem[0] === rem[1] && !'aeiou'.includes(rem[0]!)) {
+      if (rem.length >= 2 && rem[0] === rem[1] && !'aeioun'.includes(rem[0]!)) {
         out.push({ text: rem[0]!, phones: ['cl'] });
         rem = rem.substring(1);
         continue;
@@ -314,7 +314,7 @@ export class HubertG2P {
     const phSeq: string[] = ['SP'];
     const phIdxToWordIdx: number[] = [-1];
     words.forEach((word, wi) => {
-      const phones = word.phones ? word.phones.map((p) => p.toLowerCase()) : this.phonesForWord(word.w);
+      const phones = word.phones ? word.phones.map((p) => (this.preservePhoneCase ? p : p.toLowerCase())) : this.phonesForWord(word.w);
       if (!phones || phones.length === 0) {
         throw new Error(`No pronunciation for "${word.w}" (language ${this.language ?? 'n/a'}): it is not in the dictionary. Give the word explicit phones, or respell it as a dictionary word.`);
       }

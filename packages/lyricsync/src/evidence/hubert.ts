@@ -54,6 +54,32 @@ export function fillSmallWordGaps(words: DecodedWord[]): void {
   }
 }
 
+const EN_VOWELS = new Set(['aa', 'ae', 'ah', 'ao', 'aw', 'ax', 'ay', 'eh', 'er', 'ey', 'ih', 'iy', 'ow', 'oy', 'uh', 'uw']);
+
+function splitEnglishPhoneGroups(phones: string[], sylCount: number): number[][] {
+  const vow = phones.flatMap((p, i) => (EN_VOWELS.has(p) ? [i] : []));
+  if (vow.length === 0) return Array.from({ length: sylCount }, () => phones.map((_, i) => i));
+  const cuts = [0];
+  for (let k = 0; k < vow.length - 1; k++) cuts.push(vow[k]! + 1 + (vow[k + 1]! - vow[k]! - 1 >= 2 ? 1 : 0));
+  cuts.push(phones.length);
+  const groups = vow.map((_, k) => Array.from({ length: cuts[k + 1]! - cuts[k]! }, (_, i) => cuts[k]! + i));
+  if (groups.length === sylCount) return groups;
+  const G = groups.length;
+  const out: number[][] = [];
+  let lastGroup = -1;
+  for (let k = 0; k < sylCount; k++) {
+    const g0 = Math.floor((k * G) / sylCount);
+    const g1 = Math.max(g0, Math.floor(((k + 1) * G) / sylCount) - 1);
+    if (g0 > lastGroup) {
+      lastGroup = g1;
+      out.push(groups.slice(g0, g1 + 1).flat());
+    } else {
+      out.push([vow[g0]!]);
+    }
+  }
+  return out;
+}
+
 /**
  * Maps decoded word/phoneme intervals onto the lyric definition's syllables.
  */
@@ -79,17 +105,42 @@ export function mapDecodedWordsToSyllables(
         let phIdx = 0;
         for (let si = 0; si < syllables.length; si++) {
           const sStart = Math.round((offset + (dw.phonemes[phIdx]?.start ?? dw.start)) * 1000) / 1000;
-          phIdx = Math.min(dw.phonemes.length, phIdx + Math.max(1, phonesInMora(syllables[si]!)));
+          const cleanMora = syllables[si]!.replace(/[()]/g, '');
+          phIdx = Math.min(dw.phonemes.length, phIdx + Math.max(1, phonesInMora(cleanMora)));
           const sEnd = Math.round((offset + (dw.phonemes[phIdx - 1]?.end ?? dw.end)) * 1000) / 1000;
           syl.push([sStart, Math.max(sStart + 0.04, sEnd)]);
         }
       } else {
-        const dur = wEnd - wStart;
-        let curS = wStart;
+        const phNames = dw.phonemes.map((p) => {
+          const bare = p.text.slice(p.text.lastIndexOf('/') + 1);
+          return bare.toLowerCase();
+        });
+        const groups = splitEnglishPhoneGroups(phNames, syllables.length);
+        const starts: number[] = [];
         for (let si = 0; si < syllables.length; si++) {
-          const nxtS = si === syllables.length - 1 ? wEnd : Math.round((curS + dur / syllables.length) * 1000) / 1000;
-          syl.push([curS, nxtS]);
-          curS = nxtS;
+          if (si === 0) {
+            starts.push(wStart);
+          } else {
+            const g = groups[si]!;
+            const prevG = groups[si - 1]!;
+            if (g.length === 1 && prevG.includes(g[0]!)) {
+              let r0 = si - 1;
+              while (r0 > 0 && groups[r0 - 1]!.includes(g[0]!)) r0--;
+              let r1 = si;
+              while (r1 + 1 < syllables.length && groups[r1 + 1]!.length === 1 && groups[r1 + 1]![0] === g[0]) r1++;
+              const vPh = dw.phonemes[g[0]!]!;
+              const frac = (si - r0) / (r1 - r0 + 1);
+              starts.push(Math.round((offset + vPh.start + frac * (vPh.end - vPh.start)) * 1000) / 1000);
+            } else {
+              const firstIdx = g.find((idx) => EN_VOWELS.has(phNames[idx]!)) ?? g[0]!;
+              starts.push(Math.round((offset + dw.phonemes[firstIdx]!.start) * 1000) / 1000);
+            }
+          }
+        }
+        for (let si = 0; si < syllables.length; si++) {
+          const s0 = starts[si]!;
+          const s1 = si === syllables.length - 1 ? wEnd : Math.min(wEnd, Math.max(s0 + 0.04, starts[si + 1]!));
+          syl.push([s0, Math.max(s0, s1)]);
         }
       }
     } else {
@@ -257,6 +308,7 @@ export class HubertAligner {
     await this.init();
     const { frameLogits, totalFrames, vocabSize } = await this.stitchChunkedLogits(audioSamples);
     const data = new Uint8Array(totalFrames * vocabSize);
+    const expBuf = new Float32Array(vocabSize);
 
     for (let t = 0; t < totalFrames; t++) {
       let max = -Infinity;
@@ -267,12 +319,15 @@ export class HubertAligner {
 
       let sum = 0;
       for (let v = 0; v < vocabSize; v++) {
-        sum += Math.exp(frameLogits[v * totalFrames + t]! - max);
+        const e = Math.exp(frameLogits[v * totalFrames + t]! - max);
+        expBuf[v] = e;
+        sum += e;
       }
 
+      const scale = 255 / sum;
+      const tOff = t * vocabSize;
       for (let v = 0; v < vocabSize; v++) {
-        const prob = Math.exp(frameLogits[v * totalFrames + t]! - max) / sum;
-        data[t * vocabSize + v] = Math.round(prob * 255);
+        data[tOff + v] = Math.round(expBuf[v]! * scale);
       }
     }
 

@@ -321,7 +321,15 @@ export class BoundaryEvidence {
   private grid16: number[] = [];
   private beatsArr: number[];
   private eighths: number[] = [];
-  private rms: RmsEnvelope | null;
+  private rms: RmsEnvelope | null = null;
+  private readonly rmsAudio: Float32Array | null;
+  private readonly rmsSampleRate: number;
+  private getRms(): RmsEnvelope | null {
+    if (this.rms === null && this.rmsAudio !== null) {
+      this.rms = new RmsEnvelope(this.rmsAudio, this.rmsSampleRate);
+    }
+    return this.rms;
+  }
   private f0: F0Track;
   private post: Posteriorgram;
   readonly nucleusFor: NucleusResolver;
@@ -372,7 +380,8 @@ export class BoundaryEvidence {
     this.rmvpeNS = this.rmvpeN.map((n) => n.start);
     this.harmoN = byStart(harmo);
     this.harmoNS = this.harmoN.map((n) => n.start);
-    this.rms = inputs.audio ? new RmsEnvelope(inputs.audio, inputs.sampleRate ?? 44100) : null;
+    this.rmsAudio = inputs.audio ?? null;
+    this.rmsSampleRate = inputs.sampleRate ?? 44100;
     this.f0 = new F0Track(inputs.f0Hz);
     this.post = new Posteriorgram(inputs.posteriors);
     this.nucleusFor = inputs.nucleusFor;
@@ -624,21 +633,22 @@ export class BoundaryEvidence {
       f.push(['jump:na', 1], [`${kind}:jump:na`, 1]);
     }
 
-    if (this.rms) {
-      const before = this.rms.mean(c - 0.04, c);
-      const after = this.rms.mean(c, c + 0.04);
+    const rms = this.getRms();
+    if (rms) {
+      const before = rms.mean(c - 0.04, c);
+      const after = rms.mean(c, c + 0.04);
       const eps = 1e-4;
       const rise = Math.max(-2, Math.min(2, Math.log((after + eps) / (before + eps))));
       f.push(['rise', rise], [`${kind}:rise`, rise], [`${onset}:rise`, rise]);
       f.push(['absRise', Math.abs(rise)], [`${kind}:absRise`, Math.abs(rise)]);
       for (const [tag, span] of [['rise2', 0.02], ['rise8', 0.08]] as const) {
-        const r = Math.max(-2, Math.min(2, Math.log((this.rms.mean(c, c + span) + eps) / (this.rms.mean(c - span, c) + eps))));
+        const r = Math.max(-2, Math.min(2, Math.log((rms.mean(c, c + span) + eps) / (rms.mean(c - span, c) + eps))));
         f.push([tag, r], [`${kind}:${tag}`, r]);
       }
       let isMax = 1;
       for (const dt of [-0.03, -0.02, -0.01, 0.01, 0.02, 0.03]) {
         const cc = c + dt;
-        const rr = Math.log((this.rms.mean(cc, cc + 0.04) + eps) / (this.rms.mean(cc - 0.04, cc) + eps));
+        const rr = Math.log((rms.mean(cc, cc + 0.04) + eps) / (rms.mean(cc - 0.04, cc) + eps));
         if (rr > rise + 1e-9) isMax = 0;
       }
       if (isMax && rise > 0.15) f.push(['riseMax', 1], [`${kind}:riseMax`, 1]);
@@ -676,9 +686,10 @@ export class BoundaryEvidence {
 
   /** Log energy ratio after/before c over windows of `span` seconds, clipped to [-2, 2]; 0 when the evidence has no audio. */
   rmsRise(c: number, span: number): number {
-    if (!this.rms) return 0;
+    const rms = this.getRms();
+    if (!rms) return 0;
     const eps = 1e-4;
-    return Math.max(-2, Math.min(2, Math.log((this.rms.mean(c, c + span) + eps) / (this.rms.mean(c - span, c) + eps))));
+    return Math.max(-2, Math.min(2, Math.log((rms.mean(c, c + span) + eps) / (rms.mean(c - span, c) + eps))));
   }
 
   /** Mean posterior of the syllable's nucleus phone (0 when unknown) and of silence inside the segment [a, b]. */
@@ -949,10 +960,31 @@ function forwardBackwardTables(cands: number[][], tables: ScoreTables): ForwardB
   for (let j = 1; j < n; j++) {
     const K = cands[j]!.length;
     const P = cands[j - 1]!.length;
+    const prevA = alpha[j - 1]!;
+    const pTbl = pair[j - 1]!;
+    const uj = u[j]!;
     const row = new Float64Array(K);
     for (let k = 0; k < K; k++) {
-      const lse = logSumExpOver(P, (q) => alpha[j - 1]![q]! + pair[j - 1]![q * K + k]!);
-      row[k] = lse === -Infinity ? -Infinity : u[j]![k]! + lse;
+      let max = -Infinity;
+      for (let q = 0; q < P; q++) {
+        const ps = pTbl[q * K + k]!;
+        if (ps === -Infinity) continue;
+        const v = prevA[q]! + ps;
+        if (v > max) max = v;
+      }
+      if (max === -Infinity) {
+        row[k] = -Infinity;
+        continue;
+      }
+      const cutoff = max - 25;
+      let sum = 0;
+      for (let q = 0; q < P; q++) {
+        const ps = pTbl[q * K + k]!;
+        if (ps === -Infinity) continue;
+        const v = prevA[q]! + ps;
+        if (v > cutoff) sum += Math.exp(v - max);
+      }
+      row[k] = uj[k]! + max + Math.log(sum);
     }
     alpha.push(row);
   }
@@ -961,8 +993,33 @@ function forwardBackwardTables(cands: number[][], tables: ScoreTables): ForwardB
   for (let j = n - 2; j >= 0; j--) {
     const K = cands[j + 1]!.length;
     const P = cands[j]!.length;
+    const pTbl = pair[j]!;
+    const un = u[j + 1]!;
+    const bn = beta[j + 1]!;
     const row = new Float64Array(P);
-    for (let q = 0; q < P; q++) row[q] = logSumExpOver(K, (k) => pair[j]![q * K + k]! + u[j + 1]![k]! + beta[j + 1]![k]!);
+    for (let q = 0; q < P; q++) {
+      const qOff = q * K;
+      let max = -Infinity;
+      for (let k = 0; k < K; k++) {
+        const ps = pTbl[qOff + k]!;
+        if (ps === -Infinity) continue;
+        const v = ps + un[k]! + bn[k]!;
+        if (v > max) max = v;
+      }
+      if (max === -Infinity) {
+        row[q] = -Infinity;
+        continue;
+      }
+      const cutoff = max - 25;
+      let sum = 0;
+      for (let k = 0; k < K; k++) {
+        const ps = pTbl[qOff + k]!;
+        if (ps === -Infinity) continue;
+        const v = ps + un[k]! + bn[k]!;
+        if (v > cutoff) sum += Math.exp(v - max);
+      }
+      row[q] = max + Math.log(sum);
+    }
     beta[j] = row;
   }
   const last = alpha[n - 1]!;

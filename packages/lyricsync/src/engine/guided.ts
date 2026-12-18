@@ -219,14 +219,19 @@ function audioOnsets(audio: Float32Array, sampleRate: number, D: GuidedDesign): 
   const hop = Math.round(sampleRate * 0.01);
   const win = Math.round(sampleRate * 0.025);
   const n = Math.floor((audio.length - win) / hop);
-  const db = new Float64Array(Math.max(n, 0));
+  if (n <= 6) return [];
+  const totalLen = n * hop + win;
+  const pref = new Float64Array(totalLen + 1);
+  for (let i = 1; i < totalLen; i++) {
+    const v = audio[i]! - 0.97 * audio[i - 1]!;
+    pref[i + 1] = pref[i]! + v * v;
+  }
+  const db = new Float64Array(n);
+  const invWin = 1 / win;
   for (let f = 0; f < n; f++) {
-    let e = 0;
-    for (let k = 1; k < win; k++) {
-      const v = audio[f * hop + k]! - 0.97 * audio[f * hop + k - 1]!;
-      e += v * v;
-    }
-    db[f] = 10 * Math.log10(e / win + 1e-9);
+    const base = f * hop;
+    const e = pref[base + win]! - pref[base + 1]!;
+    db[f] = 10 * Math.log10(e * invWin + 1e-9);
   }
   const rise = (f: number): number => (db[f]! + db[f + 1]! + db[f + 2]!) / 3 - (db[f - 1]! + db[f - 2]! + db[f - 3]!) / 3;
   const out: number[] = [];
@@ -290,28 +295,55 @@ function unaryRows(sk: LineSkeleton, le: LineEvents, pins: Array<number | undefi
 
 function pairTables(sk: LineSkeleton, le: LineEvents, D: GuidedDesign): Float64Array[] {
   const meanDur = Math.max(sk.meanDur, 1e-3);
+  const minSyl = Math.min(D.minSylSec, Math.max(0.035, 0.45 * meanDur));
   const tables: Float64Array[] = [];
   for (let j = 1; j < sk.cands.length; j++) {
     const A = sk.cands[j - 1]!;
     const B = sk.cands[j]!;
     const isWord = sk.kinds[j - 1] !== 'in' && sk.kinds[j] !== 'in';
+    const phaseScale = isWord ? 1 : D.innerPhaseScale;
+    const invS16 = 1 / sk.s16[j]!;
+    const nucleus = sk.sylRefs[j - 1]!.nucleus;
     const table = new Float64Array(A.length * B.length).fill(-Infinity);
+    if (A.length === 1 && B.length === 1) {
+      const dur = B[0]! - A[0]!;
+      if (dur > 0 && dur < minSyl) {
+        table[0] = 0;
+        tables.push(table);
+        continue;
+      }
+    }
+    const rmvpeLo = new Int32Array(A.length);
+    const harmoLo = new Int32Array(A.length);
     for (let q = 0; q < A.length; q++) {
-      for (let k = 0; k < B.length; k++) {
-        const dur = B[k]! - A[q]!;
-        if (dur < D.minSylSec) {
-          // Both boundaries fixed (pinned): a short syllable the user placed is not an error. Without this the chain has no feasible path and the line gets NaN times.
-          if (A.length === 1 && B.length === 1 && dur > 0) table[q * B.length + k] = 0;
-          continue;
-        }
-        const lo = A[q]! + D.insideMarginSec;
-        const hi = B[k]! - D.insideMarginSec;
-        const inside = hi > lo ? Math.min(D.insideCap, lowerBound(le.rmvpe, hi) - lowerBound(le.rmvpe, lo) + lowerBound(le.harmo, hi) - lowerBound(le.harmo, lo)) : 0;
-        const sixteenths = dur / sk.s16[j]!;
-        const phones = sk.ev.segmentPhones(sk.sylRefs[j - 1]!.nucleus, A[q]!, B[k]!);
-        const phaseScale = isWord ? 1 : D.innerPhaseScale;
+      const lo = A[q]! + D.insideMarginSec;
+      rmvpeLo[q] = lowerBound(le.rmvpe, lo);
+      harmoLo[q] = lowerBound(le.harmo, lo);
+    }
+    const rmvpeHi = new Int32Array(B.length);
+    const harmoHi = new Int32Array(B.length);
+    for (let k = 0; k < B.length; k++) {
+      const hi = B[k]! - D.insideMarginSec;
+      rmvpeHi[k] = lowerBound(le.rmvpe, hi);
+      harmoHi[k] = lowerBound(le.harmo, hi);
+    }
+    for (let q = 0; q < A.length; q++) {
+      const a = A[q]!;
+      const lo = a + D.insideMarginSec;
+      const rLo = rmvpeLo[q]!;
+      const hLo = harmoLo[q]!;
+      const qOff = q * B.length;
+      const k0 = lowerBound(B, a + minSyl);
+      for (let k = k0; k < B.length; k++) {
+        const b = B[k]!;
+        const dur = b - a;
+        if (dur < minSyl) continue;
+        const hi = b - D.insideMarginSec;
+        const inside = hi > lo ? Math.min(D.insideCap, rmvpeHi[k]! - rLo + harmoHi[k]! - hLo) : 0;
+        const sixteenths = dur * invS16;
+        const phones = sk.ev.segmentPhones(nucleus, a, b);
         const phasePenalty = phaseScale * Math.abs(sixteenths - Math.round(sixteenths));
-        table[q * B.length + k] =
+        table[qOff + k] =
           -D.durationWeight * Math.abs(Math.log(dur / meanDur)) - D.phaseWeight * phasePenalty - D.insideWeight * inside +
           D.nucleusWeight * phones.nucleus - D.silenceWeight * phones.silence;
       }
@@ -323,6 +355,7 @@ function pairTables(sk: LineSkeleton, le: LineEvents, D: GuidedDesign): Float64A
 
 function snapToBeats(sk: LineSkeleton, path: number[], D: GuidedDesign): number[] {
   const beats = sk.ev.events.beats;
+  const minSyl = Math.min(D.minSylSec, Math.max(0.035, 0.45 * Math.max(sk.meanDur, 1e-3)));
   const snapped = [...path];
   for (let j = 0; j < path.length; j++) {
     const c = sk.cands[j]![path[j]!]!;
@@ -337,7 +370,7 @@ function snapToBeats(sk: LineSkeleton, path: number[], D: GuidedDesign): number[
     const t = sk.cands[j]![best]!;
     const before = j === 0 ? -Infinity : sk.cands[j - 1]![snapped[j - 1]!]!;
     const after = j === path.length - 1 ? Infinity : sk.cands[j + 1]![snapped[j + 1]!]!;
-    if (t - before < D.minSylSec || after - t < D.minSylSec) continue;
+    if (t - before < minSyl || after - t < minSyl) continue;
     snapped[j] = best;
   }
   return snapped;
@@ -359,8 +392,15 @@ function voicedUntil(notes: Array<{ start: number; end: number }>, a: number, b:
 
 /** A line's last syllable either runs into the next line (labelled lines tile) or ends where the voice stops before a rest: with restMinSec > 0
  *  a rest is a voice stop (the pitch notes overlapping the syllable end) at least that long before the next line, and the syllable ends there;
- *  otherwise a gap shorter than joinGapSec closes. */
-function joinLineEnds(lines: ConsensusLine[], linePins: LinePins[], notes: Array<{ start: number; end: number }>, D: GuidedDesign): void {
+ *  otherwise a tiny gap (< 0.12 s) closes unconditionally, and a gap up to joinGapSec closes only when no breath overlaps it and the gap is voiced. */
+function joinLineEnds(
+  lines: ConsensusLine[],
+  linePins: LinePins[],
+  notes: Array<{ start: number; end: number }>,
+  f0Hz: number[],
+  breaths: Array<{ start: number; end: number }>,
+  D: GuidedDesign
+): void {
   for (const lp of linePins) {
     if (lp.pins[lp.syllableCount] !== undefined) continue;
     const next = lines[lp.lineIndex + 1];
@@ -377,6 +417,20 @@ function joinLineEnds(lines: ConsensusLine[], linePins: LinePins[], notes: Array
       }
     }
     if (next === undefined || target - last[1] >= D.joinGapSec || target - last[0] < MIN_SYL_SEC) continue;
+    const gap = target - last[1];
+    if (gap >= 0.12) {
+      const hasBreath = breaths.some((br) => br.end > last[1] + 0.02 && br.start < target - 0.02);
+      if (hasBreath) continue;
+      if (f0Hz.length > 0) {
+        const fa = Math.max(0, Math.round(last[1] * 100));
+        const fb = Math.min(f0Hz.length, Math.round(target * 100));
+        if (fb > fa) {
+          let voiced = 0;
+          for (let f = fa; f < fb; f++) if (f0Hz[f]! > 40) voiced++;
+          if (voiced / (fb - fa) < 0.4) continue;
+        }
+      }
+    }
     last[1] = target;
     word.end = target;
   }
@@ -490,7 +544,7 @@ export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: Bounda
     if (f > 0) run = decode(1 + f * (D.guideAdaptMax - 1));
   }
   const { lines, solved } = run;
-  joinLineEnds(lines, linePins, [...input.evidence.rmvpeNotes, ...input.evidence.harmoNotes], D);
+  joinLineEnds(lines, linePins, [...input.evidence.rmvpeNotes, ...input.evidence.harmoNotes], input.evidence.f0Hz, input.evidence.breaths, D);
   clipLineOverlaps(lines, new Set(pinnedEnd.keys()));
   fitLineExtents(lines);
   const review: LineReview[] = linePins.map((lp, i) => reviewLine(solved[i]!.skeleton, marginalError(solved[i]!.skeleton, solved[i]!.marginals), lines[lp.lineIndex]!, lp));
