@@ -160,7 +160,7 @@ export const GUIDED_DESIGN = {
   nucleusWeight: 12,
   silenceWeight: 0,
   /** Audio onset voter (see simple.ts). 0 = off. */
-  audioVote: 1.5,
+  audioVote: 0,
   audioRiseDb: 5,
   audioLagSec: 0.011,
   /** Decoding: each line takes the path with the least expected absolute error under the chain's posterior, its scores divided by this
@@ -170,6 +170,18 @@ export const GUIDED_DESIGN = {
 
 /** The constants of one solve: GUIDED_DESIGN with any overrides (research sweeps). */
 export type GuidedDesign = Record<keyof typeof GUIDED_DESIGN, number>;
+
+/** Language-specific overrides derived from the 9-song ablation study (EN uses combined-model edges in free mode; JA trusts the boundary model
+ *  more than generic HuBERT edge/HarmoF0 voters). */
+export const GUIDED_DESIGN_BY_LANG: Record<'en' | 'ja', Partial<GuidedDesign>> = {
+  en: { edge1FreeVote: 2, audioVote: 0 },
+  ja: { harmoVote: 0, edgeVote: 1.5, edge1Vote: 0, audioVote: 0 },
+};
+
+const GUIDE_SCALE_BY_LANG: Record<'en' | 'ja', number> = {
+  en: 1,
+  ja: 6 / 4.5,
+};
 
 function hasWithin(events: number[], t: number, window: number): boolean {
   const i = lowerBound(events, t - window);
@@ -293,9 +305,41 @@ function unaryRows(sk: LineSkeleton, le: LineEvents, pins: Array<number | undefi
   });
 }
 
+/** Keeps the top `maxCands` candidates by unary score per unpinned boundary, plus any on-beat candidates near the top-3 unary peaks so beat snapping never loses them. */
+function pruneCandidates(sk: LineSkeleton, u: Float64Array[], pins: Array<number | undefined>, D: GuidedDesign, maxCands = 32): void {
+  const beats = sk.ev.events.beats;
+  for (let j = 0; j < sk.cands.length; j++) {
+    if (pins[j] !== undefined) continue;
+    const cands = sk.cands[j]!;
+    const row = u[j]!;
+    if (cands.length <= maxCands) continue;
+    const order = Array.from({ length: cands.length }, (_, k) => k).sort((a, b) => row[b]! - row[a]!);
+    const keep = new Set<number>(order.slice(0, maxCands));
+    if (D.beatSnapSec > 0 && beats.length > 0) {
+      const topLimit = Math.min(3, order.length);
+      for (let ti = 0; ti < topLimit; ti++) {
+        const tc = cands[order[ti]!]!;
+        const bi = lowerBound(beats, tc);
+        for (const idx of [bi - 1, bi]) {
+          if (idx < 0 || idx >= beats.length) continue;
+          const b = beats[idx]!;
+          if (Math.abs(b - tc) > D.beatSnapSec) continue;
+          for (let k = lowerBound(cands, b - D.onBeatSec); k < cands.length && cands[k]! <= b + D.onBeatSec; k++) {
+            keep.add(k);
+          }
+        }
+      }
+    }
+    const sorted = [...keep].sort((a, b) => a - b);
+    sk.cands[j] = sorted.map((k) => cands[k]!);
+    u[j] = Float64Array.from(sorted, (k) => row[k]!);
+  }
+}
+
 function pairTables(sk: LineSkeleton, le: LineEvents, D: GuidedDesign): Float64Array[] {
   const meanDur = Math.max(sk.meanDur, 1e-3);
   const minSyl = Math.min(D.minSylSec, Math.max(0.035, 0.45 * meanDur));
+  const useInlineNuc = D.silenceWeight === 0;
   const tables: Float64Array[] = [];
   for (let j = 1; j < sk.cands.length; j++) {
     const A = sk.cands[j - 1]!;
@@ -304,6 +348,7 @@ function pairTables(sk: LineSkeleton, le: LineEvents, D: GuidedDesign): Float64A
     const phaseScale = isWord ? 1 : D.innerPhaseScale;
     const invS16 = 1 / sk.s16[j]!;
     const nucleus = sk.sylRefs[j - 1]!.nucleus;
+    const nucPref = useInlineNuc ? sk.ev.nucleusPrefix(nucleus) : null;
     const table = new Float64Array(A.length * B.length).fill(-Infinity);
     if (A.length === 1 && B.length === 1) {
       const dur = B[0]! - A[0]!;
@@ -341,11 +386,23 @@ function pairTables(sk: LineSkeleton, le: LineEvents, D: GuidedDesign): Float64A
         const hi = b - D.insideMarginSec;
         const inside = hi > lo ? Math.min(D.insideCap, rmvpeHi[k]! - rLo + harmoHi[k]! - hLo) : 0;
         const sixteenths = dur * invS16;
-        const phones = sk.ev.segmentPhones(nucleus, a, b);
         const phasePenalty = phaseScale * Math.abs(sixteenths - Math.round(sixteenths));
+        let phoneScore: number;
+        if (useInlineNuc) {
+          if (nucPref !== null) {
+            const margin = dur > 0.12 ? 0.03 : 0;
+            const fa = Math.max(0, Math.min(nucPref.frames, Math.round((a + margin) * 100)));
+            const fb = Math.max(0, Math.min(nucPref.frames, Math.round((b - margin) * 100)));
+            phoneScore = fb > fa ? D.nucleusWeight * ((nucPref.prefix[fb]! - nucPref.prefix[fa]!) / (fb - fa)) : 0;
+          } else {
+            phoneScore = 0;
+          }
+        } else {
+          const phones = sk.ev.segmentPhones(nucleus, a, b);
+          phoneScore = D.nucleusWeight * phones.nucleus - D.silenceWeight * phones.silence;
+        }
         table[qOff + k] =
-          -D.durationWeight * Math.abs(Math.log(dur / meanDur)) - D.phaseWeight * phasePenalty - D.insideWeight * inside +
-          D.nucleusWeight * phones.nucleus - D.silenceWeight * phones.silence;
+          -D.durationWeight * Math.abs(Math.log(dur / meanDur)) - D.phaseWeight * phasePenalty - D.insideWeight * inside + phoneScore;
       }
     }
     tables.push(table);
@@ -494,15 +551,16 @@ function decodeChain(cands: number[][], u: Float64Array[], pair: Float64Array[],
 
 /** The whole timing solve with the guided model. Same inputs and output shape as `solveSimple`, plus the guide (null = votes only) and optional constant overrides. */
 export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: BoundaryGuide | null; design?: Partial<GuidedDesign> }): SolveOutput {
-  const D: GuidedDesign = { ...GUIDED_DESIGN, ...input.design };
+  const D: GuidedDesign = { ...GUIDED_DESIGN, ...GUIDED_DESIGN_BY_LANG[input.evidence.language], ...input.design };
+  const baseGuideScale = GUIDE_SCALE_BY_LANG[input.evidence.language];
   const { consensus, linePins, ev } = prepareSolve(input);
   const eighths = eighthGrid(ev.events, D);
   const audio = D.audioVote > 0 ? audioOnsets(input.evidence.audio, input.evidence.sampleRate, D) : [];
   const order = linePins.map((_, i) => i).sort((a, b) => linePins[a]!.lineIndex - linePins[b]!.lineIndex);
   const pinnedEnd = new Map(linePins.flatMap((lp) => (lp.pins[lp.syllableCount] === undefined ? [] : [[lp.lineIndex, lp.pins[lp.syllableCount]!] as const])));
 
-  const decode = (guideScale: number) => {
-    const lines: ConsensusLine[] = structuredClone(consensus);
+  const decode = (sourceLines: ConsensusLine[], guideScale: number, computeReview: boolean) => {
+    const lines: ConsensusLine[] = structuredClone(sourceLines);
     // In time order: each line is constrained by the one before it, already decoded.
     const solved: Array<{ skeleton: LineSkeleton; marginals: Float64Array[] }> = new Array(linePins.length);
     let massSum = 0;
@@ -520,6 +578,7 @@ export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: Bounda
       }
       const le = lineEvents(skeleton, eighths, audio, D);
       const u = unaryRows(skeleton, le, lp.pins, input.guide, D, guideScale);
+      pruneCandidates(skeleton, u, lp.pins, D, 64);
       const pair = pairTables(skeleton, le, D);
       const path = snapToBeats(skeleton, decodeChain(skeleton.cands, u, pair, D), D);
       applyPath(line, skeleton, path);
@@ -530,19 +589,20 @@ export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: Bounda
           massN++;
         }
       }
-      // The review's uncertainty: the chain's own posterior, its scores read as log-potentials (on the annotated songs the mean expected error
-      // comes out close to the real one, and it ranks lines about as well as the trained method's CRF posterior).
-      const marginals = chainMarginals(skeleton.cands, { u, pair });
+      // The review's uncertainty: only computed on the final pass.
+      const marginals = computeReview ? chainMarginals(skeleton.cands, { u, pair }) : [];
       solved[i] = { skeleton, marginals };
     }
     return { lines, solved, mass: massN > 0 ? massSum / massN : 0 };
   };
 
-  let run = decode(1);
+  const pass1 = decode(consensus, baseGuideScale, false);
+  let finalScale = baseGuideScale;
   if (D.guideAdaptHi > 0) {
-    const f = Math.max(0, Math.min(1, (run.mass - D.guideAdaptLo) / (D.guideAdaptHi - D.guideAdaptLo)));
-    if (f > 0) run = decode(1 + f * (D.guideAdaptMax - 1));
+    const f = Math.max(0, Math.min(1, (pass1.mass - D.guideAdaptLo) / (D.guideAdaptHi - D.guideAdaptLo)));
+    if (f > 0) finalScale = baseGuideScale * (1 + f * (D.guideAdaptMax - 1));
   }
+  const run = decode(pass1.lines, finalScale, true);
   const { lines, solved } = run;
   joinLineEnds(lines, linePins, [...input.evidence.rmvpeNotes, ...input.evidence.harmoNotes], input.evidence.f0Hz, input.evidence.breaths, D);
   clipLineOverlaps(lines, new Set(pinnedEnd.keys()));

@@ -228,7 +228,7 @@ class F0Track {
 /** Frame-wise phoneme posteriors with per-phone prefix sums for O(1) interval means. */
 class Posteriorgram {
   readonly silenceId: number;
-  private frames: number;
+  readonly frames: number;
   private vocabSize: number;
   private data: Uint8Array;
   private prefix = new Map<number, Float32Array>();
@@ -240,7 +240,7 @@ class Posteriorgram {
     this.silenceId = post.silenceId;
   }
 
-  private prefixFor(phone: number): Float32Array {
+  prefixFor(phone: number): Float32Array {
     let p = this.prefix.get(phone);
     if (!p) {
       p = new Float32Array(this.frames + 1);
@@ -690,6 +690,12 @@ export class BoundaryEvidence {
     if (!rms) return 0;
     const eps = 1e-4;
     return Math.max(-2, Math.min(2, Math.log((rms.mean(c, c + span) + eps) / (rms.mean(c - span, c) + eps))));
+  }
+
+  /** Cached frame-wise prefix sum for a phone's posterior (null when unknown), enabling allocation-free interval means in hot loops. */
+  nucleusPrefix(phone: number): { prefix: Float32Array; frames: number } | null {
+    if (phone < 0) return null;
+    return { prefix: this.post.prefixFor(phone), frames: this.post.frames };
   }
 
   /** Mean posterior of the syllable's nucleus phone (0 when unknown) and of silence inside the segment [a, b]. */
