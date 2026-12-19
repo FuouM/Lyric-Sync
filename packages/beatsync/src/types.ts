@@ -115,6 +115,6 @@ export type OnsetStems = Partial<Record<string, string[]>>;
 export interface FeaturesDocument {
   v: 1;
   fps: number;
-  envelopes: Record<MixEnvelopeKey, number[]> & Partial<Record<string, number[]>>;
-  onsets: Partial<Record<string, Array<[number, number]>>>;
+  envelopes: Record<MixEnvelopeKey, number[]> & Record<string, number[]>;
+  onsets: Record<string, Array<[number, number]>>;
 }
