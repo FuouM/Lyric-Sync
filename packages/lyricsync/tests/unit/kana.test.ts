@@ -60,15 +60,15 @@ describe('lyricWord', () => {
   });
 
   test('writes the morae and phones out where the plain romaji would read differently', () => {
-    expect(word('かんい')).toBe('ka|n|i'); // "kani" reads かに
+    expect(word('かんい')).toBe('ka|n|i{ka|n|i}'); // "kani" reads かに; "ka|n|i" alone gives ん the phone n, not N
     expect(word('きんよう')).toBe('ki|n|yo|u{ki|n|yo|u}'); // "kinyou" reads きにょう, with other phones
-    expect(word('こんにちわ')).toBe('ko|n|ni|chi|wa{ko|n|ni|chi|wa}'); // "konnichiwa" would make ん a closure
+    expect(word('こんにちわ')).toBe('konnichiwa'); // "nn" splits as ん + に
   });
 
   test('the parser reads every word back as its morae with the intended phones', () => {
     const lines = parsed([word('かんい'), word('こんにちわ'), word('がっこー'), word('あっ')].join(' '));
     expect(lines[0]!.syllables).toEqual(['ka', 'n', 'i', 'ko', 'n', 'ni', 'chi', 'wa', 'ga', 'k', 'ko', 'o', 'a', 'cl']);
-    expect(lines[0]!.phones.join(' ')).toBe('k a n i k o n n i ch i w a g a cl k o o a cl');
+    expect(lines[0]!.phones.join(' ')).toBe('k a N i k o N n i ch i w a g a cl k o o a cl');
   });
 });
 
@@ -103,10 +103,10 @@ describe('convertJapaneseLyrics', () => {
     ]);
   });
 
-  test('full-width parentheses mark backing vocals too, and braced words keep their phones', () => {
+  test('full-width parentheses mark backing vocals too', () => {
     const r: JapaneseReader = { read: (t) => (t.trim() ? [{ surface: t, pron: 'こんにちわ', foreign: false }] : []) };
     const out = convertJapaneseLyrics('こんにちは（こんにちは）', r, g2p);
-    expect(out.text).toBe('ko|n|ni|chi|wa{ko|n|ni|chi|wa} (ko|n|ni|chi|wa){ko|n|ni|chi|wa}');
+    expect(out.text).toBe('konnichiwa (konnichiwa)');
     expect(parsed(out.text)[0]!.syllables).toEqual(['ko', 'n', 'ni', 'chi', 'wa', 'ko', 'n', 'ni', 'chi', 'wa']);
   });
 

@@ -5,8 +5,8 @@
 //   text line --Mecari `prons` model--> hiragana per word (spoken: は -> わ, 東京 -> とーきょー, 2人 -> ふたり, love -> らぶ)
 //             --kanaMorae--> morae spelled as the HubertFA Japanese dictionary's entries (shi, chi, tsu, fu, ja; っ -> closure; ー -> the vowel again)
 //             --lyricWord--> one lyrics word per Mecari word: the plain romaji ("tookyoo") when syllabifyJapanese splits it into exactly
-//                            these morae, otherwise explicit syllables ("ka|n|i", where "kani" would read かに),
-//                            with their phones when the joined romaji reads otherwise ("ko|n|ni|chi|wa{ko|n|ni|chi|wa}": "nn" is a closure).
+//                            these morae with the same phones, otherwise explicit syllables, with their phones when the joined romaji
+//                            reads otherwise ("ka|n|i{ka|n|i}": "kani" reads かに, and "ka|n|i" alone gives ん the phone n, not N).
 //
 // It is a helper for writing lyrics.txt: the lyrics stay romaji, so the solver and the stored formats do not change. The reading
 // is Mecari's guess and has to be checked by ear (names, readings that depend on the song, English words sung in English).
@@ -115,7 +115,7 @@ export function plainRomaji(morae: Mora[]): string {
 
 /**
  * The lyrics token for one word's morae. The plain romaji when the dictionary splits it back into exactly these morae with
- * the same phones; otherwise every mora written out (`ka|n|i`), with the phones as well (`ko|n|ni|chi|wa{ko|n|ni|chi|wa}`) when
+ * the same phones; otherwise every mora written out, with the phones as well (`ka|n|i{ka|n|i}`, `ki|n|yo|u{ki|n|yo|u}`) when
  * the joined romaji has other phones, so the parser takes the word as it is.
  * `g2p` is the Japanese dictionary (dictionaryG2P('ja')).
  */
