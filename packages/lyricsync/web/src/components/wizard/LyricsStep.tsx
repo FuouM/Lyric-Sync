@@ -28,6 +28,7 @@ import { isRecord } from "../../../../src/guards.ts";
 import { stripPunctuation } from "../../../../src/lyrics/clean.ts";
 import { applyPattern, findRepeatSuggestions, type RepeatSuggestion, type RepeatTarget } from "../../../../src/lyrics/repeats.ts";
 import { scanLyricLines, scanLyricsText } from "../../../../src/lyrics/scan.ts";
+import { hasJapaneseScript, type KanaLineChange } from "../../../../src/lyrics/kana.ts";
 
 export interface LyricsIssue {
   line: number;
@@ -447,6 +448,17 @@ function lyricsCompletionSource(lang: "en" | "ja") {
   };
 }
 
+/** The whole lines under the main selection (1-based, inclusive), or null when it is empty. A selection ending at the start of a
+ *  line leaves that line out. */
+function selectedLineRange(state: EditorState): { first: number; last: number } | null {
+  const sel = state.selection.main;
+  if (sel.empty) return null;
+  const first = state.doc.lineAt(sel.from);
+  let last = state.doc.lineAt(sel.to);
+  if (last.number > first.number && sel.to === last.from) last = state.doc.line(last.number - 1);
+  return { first: first.number, last: last.number };
+}
+
 export function LyricsStep(props: LyricsStepProps) {
   let editorContainer!: HTMLDivElement;
   let view: EditorView | null = null;
@@ -457,6 +469,16 @@ export function LyricsStep(props: LyricsStepProps) {
   const repeats = createMemo(() => findRepeatSuggestions(props.text, props.language ?? "en", props.check?.autoSplit ?? []));
   const [drafts, setDrafts] = createSignal<Record<string, string>>({});
   const [errors, setErrors] = createSignal<Record<string, string>>({});
+  /** "Convert from Japanese text": running, and what the last run changed (or why it failed). */
+  const [converting, setConverting] = createSignal(false);
+  const [conversion, setConversion] = createSignal<{ changed: KanaLineChange[]; error?: string } | null>(null);
+  /** The whole lines under a non-empty selection (1-based, inclusive), or null: "Convert from Japanese text" converts only them. */
+  const [selectedLines, setSelectedLines] = createSignal<{ first: number; last: number } | null>(null);
+  const hasJapanese = createMemo(() => {
+    const sel = selectedLines();
+    if (!sel) return hasJapaneseScript(props.text);
+    return hasJapaneseScript(props.text.split("\n").slice(sel.first - 1, sel.last).join("\n"));
+  });
   const issueIndex = createMemo(() => {
     const byLine = new Map<number, Map<string, LyricsIssue>>();
     for (const i of props.check?.issues ?? []) {
@@ -621,6 +643,7 @@ export function LyricsStep(props: LyricsStepProps) {
           if (update.docChanged) {
             props.onText(update.state.doc.toString());
           }
+          if (update.docChanged || update.selectionSet) setSelectedLines(selectedLineRange(update.state));
         }),
       ],
     });
@@ -678,6 +701,66 @@ export function LyricsStep(props: LyricsStepProps) {
       userEvent: "input.type",
     });
     setHoveredAutoSplit(null);
+  };
+
+  /**
+   * Rewrites the kanji/kana lines as romaji (server: Mecari): the selected lines, or the whole text when nothing is selected. Only
+   * the lines that change are replaced, in one undoable edit; the side panel lists them to review.
+   */
+  const convertJapanese = async () => {
+    if (!view || converting()) return;
+    const state = view.state;
+    const range = selectedLineRange(state) ?? { first: 1, last: state.doc.lines };
+    const from = state.doc.line(range.first).from;
+    const to = state.doc.line(range.last).to;
+    const before = state.doc.toString();
+    const sent = state.sliceDoc(from, to);
+    setConverting(true);
+    try {
+      const res = await fetch("/api/wizard/kana", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: sent }),
+      });
+      const body: unknown = await res.json();
+      if (!isRecord(body) || body.ok !== true || typeof body.text !== "string" || !Array.isArray(body.changed)) {
+        const error = isRecord(body) && typeof body.error === "string" ? body.error : isRecord(body) && typeof body.message === "string" ? body.message : `HTTP ${res.status}`;
+        setConversion({ changed: [], error });
+        return;
+      }
+      if (!view || view.state.doc.toString() !== before) {
+        setConversion({ changed: [], error: "The lyrics changed while converting. Try again." });
+        return;
+      }
+      const offset = range.first - 1;
+      setConversion({ changed: (body.changed as KanaLineChange[]).map((c) => ({ ...c, lineNo: c.lineNo + offset })) });
+      const oldLines = sent.split("\n");
+      const newLines = body.text.split("\n");
+      const changes =
+        oldLines.length === newLines.length
+          ? newLines.flatMap((text, i) => {
+              if (text === oldLines[i]) return [];
+              const line = view!.state.doc.line(range.first + i);
+              return [{ from: line.from, to: line.to, insert: text }];
+            })
+          : [{ from, to, insert: body.text }];
+      if (changes.length > 0) {
+        view.focus();
+        view.dispatch({ changes, userEvent: "input.convert" });
+      }
+    } catch (e: unknown) {
+      setConversion({ changed: [], error: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setConverting(false);
+    }
+  };
+
+  /** `lineNo` counts from 0, as KanaLineChange does. */
+  const jumpToLine = (lineNo: number) => {
+    if (!view || lineNo < 0 || lineNo >= view.state.doc.lines) return;
+    const line = view.state.doc.line(lineNo + 1);
+    view.focus();
+    view.dispatch({ selection: { anchor: line.from }, scrollIntoView: true });
   };
 
   /** Gives every unmarked copy of `word` the markup it has elsewhere (the suggestion is recomputed from the text as it is now). */
@@ -802,6 +885,22 @@ export function LyricsStep(props: LyricsStepProps) {
             </span>
           </div>
           <div class="daw-cm-toolbar-right">
+            <Show when={(props.language ?? "en") === "ja"}>
+              <button
+                class="win-button ds-btn-xs"
+                title={
+                  !hasJapanese()
+                    ? selectedLines()
+                      ? "The selected lines have no kanji or kana"
+                      : "Paste lyrics in kanji or kana first"
+                    : `Rewrite the ${selectedLines() ? "selected " : ""}lines written in kanji or kana as romaji, for you to review (Ctrl+Z undoes it). Select lines to convert only those.`
+                }
+                disabled={converting() || !hasJapanese()}
+                onClick={() => void convertJapanese()}
+              >
+                <i class={`bi bi-${converting() ? "hourglass-split" : "translate"}`} /> {converting() ? "Converting…" : selectedLines() ? "Convert selection to romaji" : "Convert from Japanese text"}
+              </button>
+            </Show>
             <button class="win-button ds-btn-xs" title="Select all text (Ctrl+A)" onClick={selectAll}>
               <i class="bi bi-check2-all" /> Select All
             </button>
@@ -839,6 +938,39 @@ export function LyricsStep(props: LyricsStepProps) {
 
         <Show when={props.check && !props.check.ok && props.check.error}>
           <div class="daw-wizard-error">{props.check?.error ?? ""}</div>
+        </Show>
+
+        <Show when={conversion()}>
+          {(c) => (
+            <>
+              <header class="daw-section-title">Converted from Japanese text</header>
+              <Show when={c().error}>
+                <div class="daw-wizard-error">{c().error}</div>
+              </Show>
+              <Show when={!c().error}>
+                <p class="daw-wizard-note">
+                  {c().changed.length === 0
+                    ? "No line was in kanji or kana."
+                    : `${c().changed.length} line${c().changed.length === 1 ? "" : "s"} rewritten as romaji. Check each reading against how it is sung; Ctrl+Z undoes the conversion.`}
+                </p>
+                <For each={c().changed}>
+                  {(ch) => (
+                    <div class="daw-dict-row" style={{ cursor: "pointer" }} title="Go to this line" onClick={() => jumpToLine(ch.lineNo)}>
+                      <div class="daw-dict-word">
+                        <span>{ch.before}</span>
+                      </div>
+                      <div>
+                        <code>{ch.after}</code>
+                      </div>
+                      <Show when={ch.foreign.length > 0}>
+                        <p class="daw-wizard-note">Read as Japanese, check: {ch.foreign.join(", ")}</p>
+                      </Show>
+                    </div>
+                  )}
+                </For>
+              </Show>
+            </>
+          )}
         </Show>
 
         <Show when={unknownWords().length > 0}>
