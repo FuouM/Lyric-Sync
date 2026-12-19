@@ -86,9 +86,99 @@ function sameSyllables(a: ConsensusLine, b: ConsensusLine): boolean {
   return a.words.length === b.words.length && a.words.every((w, i) => (w.syl?.length ?? 1) === (b.words[i]!.syl?.length ?? 1));
 }
 
-/** The line's consensus input: the primary aligner's alignment, or the other aligner's when the primary one collapsed and the other did not. */
-function lineInput(primary: ConsensusLine, other: ConsensusLine | null | undefined, noteStarts: number[]): ConsensusLine {
+/**
+ * Scores a raw forced-alignment line using the boundary model (mean local-max frame score within +/-150 ms of each boundary)
+ * minus penalties for unexplained pitch-note starts inside non-final syllables and squashed syllables (< 40 ms).
+ */
+function scoreRawLine(
+  line: ConsensusLine,
+  lineIdx: number,
+  boundary: SongEvidence['boundary'] | undefined,
+  noteStarts: number[],
+  posteriors: SongEvidence['posteriors'] | undefined,
+  nucleusFor: SongEvidence['nucleusFor'] | undefined
+): number {
+  const times = boundaryTimes(line);
+  const m = times.length - 1;
+  if (m <= 0) return -1e9;
+
+  let guideScore = 0;
+  if (boundary && boundary.frames.length > 0 && boundary.dim > 0) {
+    const qLine = boundary.queries[lineIdx];
+    const { fps, dim, frames } = boundary;
+    const stride = dim + 1;
+    const total = Math.floor(frames.length / stride);
+    if (qLine && qLine.length === times.length && total > 0) {
+      const scale = 1 / Math.sqrt(dim);
+      let sum = 0;
+      let count = 0;
+      for (let j = 0; j < times.length; j++) {
+        const q = qLine[j]!;
+        const f0 = Math.max(0, Math.floor((times[j]! - 0.15) * fps));
+        const f1 = Math.min(total - 1, Math.ceil((times[j]! + 0.15) * fps));
+        let best = -Infinity;
+        for (let f = f0; f <= f1; f++) {
+          let s = frames[f * stride + dim]!;
+          for (let k = 0; k < dim; k++) s += frames[f * stride + k]! * q[k]! * scale;
+          if (s > best) best = s;
+        }
+        if (Number.isFinite(best)) {
+          sum += best;
+          count++;
+        }
+      }
+      if (count > 0) guideScore = sum / count;
+    }
+  }
+
+  let insideNotes = 0;
+  let squashed = 0;
+  let nucleusSum = 0;
+  let j = 0;
+  for (const w of line.words) {
+    const syls = w.syl ?? [[w.start, w.end]];
+    for (let si = 0; si < syls.length; si++, j++) {
+      const [a, b] = syls[si]!;
+      if (b - a < 0.04) squashed++;
+      if (j < m - 1) {
+        const lo = a + INSIDE_MARGIN_SEC;
+        const hi = b - INSIDE_MARGIN_SEC;
+        if (hi > lo) insideNotes += lowerBound(noteStarts, hi) - lowerBound(noteStarts, lo);
+      }
+      if (posteriors && nucleusFor && w.w) {
+        const { nucleus } = nucleusFor(w.w, si, w.sylText?.[si] ?? w.w, syls.length);
+        if (nucleus >= 0 && nucleus < posteriors.vocabSize) {
+          const fa = Math.max(0, Math.round(a * 100));
+          const fb = Math.min(posteriors.frames, Math.round(b * 100));
+          if (fb > fa) {
+            let p = 0;
+            for (let f = fa; f < fb; f++) p += posteriors.data[f * posteriors.vocabSize + nucleus]! / 255;
+            nucleusSum += p / (fb - fa);
+          }
+        }
+      }
+    }
+  }
+  return guideScore - 0.5 * (insideNotes / m) - 1.5 * (squashed / m) + 2.0 * (nucleusSum / m);
+}
+
+/** The line's consensus input: picks between the primary and secondary aligner using the boundary model when available, or the collapse rule otherwise. */
+function lineInput(
+  primary: ConsensusLine,
+  other: ConsensusLine | null | undefined,
+  noteStarts: number[],
+  lineIdx: number,
+  boundary: SongEvidence['boundary'] | undefined,
+  posteriors: SongEvidence['posteriors'] | undefined,
+  nucleusFor: SongEvidence['nucleusFor'] | undefined
+): ConsensusLine {
   if (!other || !sameSyllables(primary, other)) return primary;
+  const qLine = boundary?.queries[lineIdx];
+  if (boundary && boundary.frames.length > 0 && qLine && qLine.length === boundaryTimes(primary).length) {
+    const sp = scoreRawLine(primary, lineIdx, boundary, noteStarts, posteriors, nucleusFor);
+    const so = scoreRawLine(other, lineIdx, boundary, noteStarts, posteriors, nucleusFor);
+    return so > sp + 0.15 ? other : primary;
+  }
   const p = insideStartsPerSyllable(boundaryTimes(primary), noteStarts);
   return p >= COLLAPSE_INSIDE_PER_SYL && p >= COLLAPSE_RATIO * insideStartsPerSyllable(boundaryTimes(other), noteStarts) ? other : primary;
 }
@@ -220,11 +310,15 @@ export function prepareSolve(input: Omit<SolveInput, 'weights'>): PreparedSolve 
   // the combined model's did not (see lineInput).
   const noteStarts = [...evidence.rmvpeNotes, ...evidence.harmoNotes].map((n) => n.start).sort((a, b) => a - b);
   const inputs: ConsensusLine[] = [];
-  for (let i = 0; i < lineCount; i++) inputs.push(structuredClone(lineInput(evidence.fullBase[i]!, evidence.fullCombined?.[i], noteStarts)));
+  for (let i = 0; i < lineCount; i++) {
+    inputs.push(structuredClone(lineInput(evidence.fullBase[i]!, evidence.fullCombined?.[i], noteStarts, i, evidence.boundary, evidence.posteriors, evidence.nucleusFor)));
+  }
   let linePins = extractAndValidatePins(inputs, anchors, sliced);
   for (const lp of linePins) {
     const s = sliced[lp.lineIndex]!;
-    if (lp.isAnchored) inputs[lp.lineIndex] = structuredClone(lineInput(s.base, s.combined, noteStarts));
+    if (lp.isAnchored) {
+      inputs[lp.lineIndex] = structuredClone(lineInput(s.base, s.combined, noteStarts, lp.lineIndex, evidence.boundary, evidence.posteriors, evidence.nucleusFor));
+    }
   }
   linePins = extractAndValidatePins(inputs, anchors, sliced);
   linePins.forEach((lp) => pinInputLine(inputs[lp.lineIndex]!, lp.pins));

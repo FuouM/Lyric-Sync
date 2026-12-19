@@ -45,13 +45,7 @@ export function createNucleusResolver(lang: Language): { resolver: NucleusResolv
 
   const phonesOf = (text: string): string[] => {
     const clean = text.replace(/[()]/g, '');
-    const g2pRes = g2p.g2p(clean);
-    return g2pRes.phSeq
-      .filter((p) => p !== 'SP')
-      .map((p) => {
-        const lastSlash = p.lastIndexOf('/');
-        return lastSlash !== -1 ? p.substring(lastSlash + 1) : p;
-      });
+    return g2p.phonesForWord(clean) ?? [];
   };
 
   const id = (langPrefix: string, phone: string | undefined): number => {
@@ -73,7 +67,13 @@ export function createNucleusResolver(lang: Language): { resolver: NucleusResolv
 
     const phones = phonesOf(word);
     const vowels = phones.filter((p) => EN_VOWELS[p]);
-    const vowelPhone = vowels.length ? vowels[Math.min(sylIdx, vowels.length - 1)] : undefined;
+    const vIdx =
+      vowels.length === 0
+        ? -1
+        : sylCount <= vowels.length
+          ? Math.min(sylIdx, vowels.length - 1)
+          : Math.floor((sylIdx * vowels.length) / sylCount);
+    const vowelPhone = vIdx >= 0 ? vowels[vIdx] : undefined;
 
     return {
       nucleus: id('en', vowelPhone),

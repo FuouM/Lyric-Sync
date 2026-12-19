@@ -27,6 +27,8 @@ import {
 import { isRecord } from "../../../../src/guards.ts";
 import { stripPunctuation } from "../../../../src/lyrics/clean.ts";
 import { applyPattern, findRepeatSuggestions, type RepeatSuggestion, type RepeatTarget } from "../../../../src/lyrics/repeats.ts";
+import { scanLyricLines, scanLyricsText } from "../../../../src/lyrics/scan.ts";
+import { hasJapaneseScript, type KanaLineChange } from "../../../../src/lyrics/kana.ts";
 
 export interface LyricsIssue {
   line: number;
@@ -84,51 +86,24 @@ const setLyricsMeta = StateEffect.define<LyricsMeta>();
 
 function buildDecorations(state: EditorState, meta: LyricsMeta): DecorationSet {
   const builder = new RangeSetBuilder<Decoration>();
-  let lyricLine = -1;
+  const docText = state.doc.toString();
   const repeatAt = new Map<number, string>();
-  for (const r of findRepeatSuggestions(state.doc.toString(), meta.language, meta.autoSplit)) for (const t of r.targets) repeatAt.set(t.tokenFrom, r.word);
+  for (const r of findRepeatSuggestions(docText, meta.language, meta.autoSplit)) for (const t of r.targets) repeatAt.set(t.tokenFrom, r.word);
+  const lineClass = { pron: "daw-cm-pron-line", comment: "daw-cm-comment-line", section: "daw-cm-section-line" } as const;
 
-  for (let i = 1; i <= state.doc.lines; i++) {
-    const line = state.doc.line(i);
-    const text = line.text;
-    const trimmed = text.trim();
-
-    if (trimmed === "") continue;
-    if (/^#?\s*@pron\b/i.test(trimmed)) {
-      builder.add(line.from, line.from, Decoration.line({ class: "daw-cm-pron-line" }));
+  for (const l of scanLyricsText(docText)) {
+    if (l.kind === "blank") continue;
+    if (l.kind !== "lyric") {
+      builder.add(l.from, l.from, Decoration.line({ class: lineClass[l.kind] }));
       continue;
     }
+    const lineIssues = meta.issuesByLine.get(l.index);
 
-    if (trimmed.startsWith("#")) {
-      builder.add(line.from, line.from, Decoration.line({ class: "daw-cm-comment-line" }));
-      continue;
-    }
-
-    if (/^\[.+\]$/.test(trimmed)) {
-      builder.add(line.from, line.from, Decoration.line({ class: "daw-cm-section-line" }));
-      continue;
-    }
-
-    lyricLine++;
-    const lineIssues = meta.issuesByLine.get(lyricLine);
-
-    // Parse tokens on the line protecting {...}
-    let match: RegExpExecArray | null;
-    const tokenRe = /(?:[^\s{]|\{[^}]*\})+/g;
-    while ((match = tokenRe.exec(text)) !== null) {
-      const tok = match[0];
-      const tokStart = line.from + match.index;
-
-      let wordPart = tok;
-      let phonesPart: string | null = null;
-      let phonesStart = -1;
-
-      const braceMatch = /^([^{]+)(\{[^}]*\})$/.exec(tok);
-      if (braceMatch) {
-        wordPart = braceMatch[1]!;
-        phonesPart = braceMatch[2]!;
-        phonesStart = tokStart + wordPart.length;
-      }
+    for (const tok of l.tokens) {
+      const tokStart = tok.from;
+      const wordPart = tok.word;
+      const phonesPart = tok.phones === null ? null : `{${tok.phones}}`;
+      const phonesStart = tok.phonesFrom;
 
       const sepGlobal = meta.language === "ja" ? /[|+]/g : /\|/g;
       const seps = wordPart.match(sepGlobal) ?? [];
@@ -139,7 +114,7 @@ function buildDecorations(state: EditorState, meta: LyricsMeta): DecorationSet {
       let wordClass = "";
       const isAutoSplitHovered =
         meta.hoveredAutoSplit !== null &&
-        lyricLine === meta.hoveredAutoSplit.line &&
+        l.index === meta.hoveredAutoSplit.line &&
         cleanWord.toLowerCase() === meta.hoveredAutoSplit.word.toLowerCase();
 
       if (isAutoSplitHovered) {
@@ -162,7 +137,7 @@ function buildDecorations(state: EditorState, meta: LyricsMeta): DecorationSet {
         let cur = tokStart;
         for (let pi = 0; pi < wordParts.length; pi++) {
           const part = wordParts[pi]!;
-          const linkId = linked ? `syl_${line.from}_${match.index}_${pi}` : undefined;
+          const linkId = linked ? `syl_${tokStart}_${pi}` : undefined;
           if (part.length > 0) {
             const cls = [wordClass, linked ? "daw-cm-syl" : "", seps[pi - 1] === "+" || seps[pi] === "+" ? "daw-cm-joined" : ""].filter(Boolean).join(" ");
             builder.add(
@@ -189,7 +164,7 @@ function buildDecorations(state: EditorState, meta: LyricsMeta): DecorationSet {
 
           for (let ci = 0; ci < phoneChunks.length; ci++) {
             const chunk = phoneChunks[ci]!;
-            const linkId = `syl_${line.from}_${match.index}_${ci}`;
+            const linkId = `syl_${tokStart}_${ci}`;
             if (chunk.length > 0) {
               builder.add(
                 pCur,
@@ -265,7 +240,7 @@ const repeatTooltip = hoverTooltip(
           const add = (label: string, targets: readonly RepeatTarget[]) => {
             const b = document.createElement("button");
             b.type = "button";
-            b.className = "daw-btn daw-btn-sm";
+            b.className = "win-button ds-btn-sm";
             b.textContent = label;
             b.onclick = () => v.dispatch({ changes: repeatChanges(v.state, suggestion, targets) });
             dom.append(b);
@@ -283,49 +258,25 @@ const repeatTooltip = hoverTooltip(
 
 const wrapCompartment = new Compartment();
 
+/** Layout only: colours, cursor, selection, gutters and the active line come from SoulWindow's `.daw-cm-host`. */
 const editorTheme = EditorView.theme({
   "&": {
-    height: "100%",
-    backgroundColor: "var(--sys-window-bg, #ffffff)",
-    color: "var(--sys-window-text, #000000)",
     fontSize: "13px",
-  },
-  ".cm-scroller": {
-    overflow: "auto",
-    lineHeight: "1.45",
   },
   ".cm-content": {
     padding: "8px 0",
-    caretColor: "var(--sys-window-text, #000000)",
   },
   ".cm-line": {
     padding: "0 10px",
-    lineHeight: "1.45",
-  },
-  "&.cm-focused .cm-cursor": {
-    borderLeftColor: "var(--sys-window-text, #000000)",
-  },
-  "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": {
-    backgroundColor: "rgba(0, 120, 215, 0.25)",
   },
   ".cm-gutters": {
-    backgroundColor: "var(--sys-control-bg, #f3f3f3)",
-    color: "var(--sys-text-secondary, #666666)",
-    borderRight: "1px solid var(--sys-border-medium, #cccccc)",
     paddingRight: "2px",
   },
   ".cm-gutterElement": {
     padding: "0 8px 0 6px",
     fontSize: "11px",
-    lineHeight: "1.45",
-    userSelect: "none",
-  },
-  ".cm-activeLine": {
-    backgroundColor: "rgba(0, 120, 215, 0.05)",
   },
   ".cm-activeLineGutter": {
-    backgroundColor: "rgba(0, 120, 215, 0.12)",
-    color: "var(--sys-highlight-bg, #0078d7)",
     fontWeight: "700",
   },
   ".cm-placeholder": {
@@ -497,6 +448,17 @@ function lyricsCompletionSource(lang: "en" | "ja") {
   };
 }
 
+/** The whole lines under the main selection (1-based, inclusive), or null when it is empty. A selection ending at the start of a
+ *  line leaves that line out. */
+function selectedLineRange(state: EditorState): { first: number; last: number } | null {
+  const sel = state.selection.main;
+  if (sel.empty) return null;
+  const first = state.doc.lineAt(sel.from);
+  let last = state.doc.lineAt(sel.to);
+  if (last.number > first.number && sel.to === last.from) last = state.doc.line(last.number - 1);
+  return { first: first.number, last: last.number };
+}
+
 export function LyricsStep(props: LyricsStepProps) {
   let editorContainer!: HTMLDivElement;
   let view: EditorView | null = null;
@@ -507,6 +469,16 @@ export function LyricsStep(props: LyricsStepProps) {
   const repeats = createMemo(() => findRepeatSuggestions(props.text, props.language ?? "en", props.check?.autoSplit ?? []));
   const [drafts, setDrafts] = createSignal<Record<string, string>>({});
   const [errors, setErrors] = createSignal<Record<string, string>>({});
+  /** "Convert from Japanese text": running, and what the last run changed (or why it failed). */
+  const [converting, setConverting] = createSignal(false);
+  const [conversion, setConversion] = createSignal<{ changed: KanaLineChange[]; error?: string } | null>(null);
+  /** The whole lines under a non-empty selection (1-based, inclusive), or null: "Convert from Japanese text" converts only them. */
+  const [selectedLines, setSelectedLines] = createSignal<{ first: number; last: number } | null>(null);
+  const hasJapanese = createMemo(() => {
+    const sel = selectedLines();
+    if (!sel) return hasJapaneseScript(props.text);
+    return hasJapaneseScript(props.text.split("\n").slice(sel.first - 1, sel.last).join("\n"));
+  });
   const issueIndex = createMemo(() => {
     const byLine = new Map<number, Map<string, LyricsIssue>>();
     for (const i of props.check?.issues ?? []) {
@@ -671,6 +643,7 @@ export function LyricsStep(props: LyricsStepProps) {
           if (update.docChanged) {
             props.onText(update.state.doc.toString());
           }
+          if (update.docChanged || update.selectionSet) setSelectedLines(selectedLineRange(update.state));
         }),
       ],
     });
@@ -682,20 +655,8 @@ export function LyricsStep(props: LyricsStepProps) {
     (editorContainer as unknown as { __cmView?: EditorView }).__cmView = view;
 
     if (props.initialLine !== undefined && props.initialLine !== null && view) {
-      let lyricLine = -1;
-      for (let i = 1; i <= view.state.doc.lines; i++) {
-        const line = view.state.doc.line(i);
-        const trimmed = line.text.trim();
-        if (trimmed === "" || trimmed.startsWith("#") || /^\[.+\]$/.test(trimmed)) continue;
-        lyricLine++;
-        if (lyricLine === props.initialLine) {
-          view.dispatch({
-            selection: { anchor: line.from },
-            scrollIntoView: true,
-          });
-          break;
-        }
-      }
+      const line = scanLyricLines(view.state.doc.toString())[props.initialLine];
+      if (line) view.dispatch({ selection: { anchor: line.from }, scrollIntoView: true });
     }
   });
   onCleanup(() => {
@@ -730,36 +691,76 @@ export function LyricsStep(props: LyricsStepProps) {
 
   const applyAutoSplit = (a: { line: number; word: string; syllables: string[] }) => {
     if (!view) return;
-    const doc = view.state.doc;
-    let lyricLine = -1;
-    for (let i = 1; i <= doc.lines; i++) {
-      const line = doc.line(i);
-      const text = line.text;
-      const trimmed = text.trim();
-      if (!trimmed || trimmed.startsWith("#") || /^\[.+\]$/.test(trimmed) || /^#?\s*@pron\b/i.test(trimmed)) continue;
-      lyricLine++;
-      if (lyricLine === a.line) {
-        const re = /\b[A-Za-z]+(?:\{[^}]*\})?\b/g;
-        let m: RegExpExecArray | null;
-        while ((m = re.exec(text)) !== null) {
-          const rawTok = m[0];
-          const clean = rawTok.replace(/\{[^}]*\}/g, "");
-          if (clean.toLowerCase() === a.word.toLowerCase()) {
-            const wordFrom = line.from + m.index;
-            const wordTo = wordFrom + clean.length;
-            const replacement = a.syllables.join("|");
-            view.focus();
-            view.dispatch({
-              changes: { from: wordFrom, to: wordTo, insert: replacement },
-              selection: { anchor: wordFrom + replacement.length },
-              userEvent: "input.type",
-            });
-            setHoveredAutoSplit(null);
-            return;
-          }
-        }
+    const tok = scanLyricLines(view.state.doc.toString())[a.line]?.tokens.find((t) => t.word.toLowerCase() === a.word.toLowerCase());
+    if (!tok) return;
+    const replacement = a.syllables.join("|");
+    view.focus();
+    view.dispatch({
+      changes: { from: tok.from, to: tok.from + tok.word.length, insert: replacement },
+      selection: { anchor: tok.from + replacement.length },
+      userEvent: "input.type",
+    });
+    setHoveredAutoSplit(null);
+  };
+
+  /**
+   * Rewrites the kanji/kana lines as romaji (server: Mecari): the selected lines, or the whole text when nothing is selected. Only
+   * the lines that change are replaced, in one undoable edit; the side panel lists them to review.
+   */
+  const convertJapanese = async () => {
+    if (!view || converting()) return;
+    const state = view.state;
+    const range = selectedLineRange(state) ?? { first: 1, last: state.doc.lines };
+    const from = state.doc.line(range.first).from;
+    const to = state.doc.line(range.last).to;
+    const before = state.doc.toString();
+    const sent = state.sliceDoc(from, to);
+    setConverting(true);
+    try {
+      const res = await fetch("/api/wizard/kana", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: sent }),
+      });
+      const body: unknown = await res.json();
+      if (!isRecord(body) || body.ok !== true || typeof body.text !== "string" || !Array.isArray(body.changed)) {
+        const error = isRecord(body) && typeof body.error === "string" ? body.error : isRecord(body) && typeof body.message === "string" ? body.message : `HTTP ${res.status}`;
+        setConversion({ changed: [], error });
+        return;
       }
+      if (!view || view.state.doc.toString() !== before) {
+        setConversion({ changed: [], error: "The lyrics changed while converting. Try again." });
+        return;
+      }
+      const offset = range.first - 1;
+      setConversion({ changed: (body.changed as KanaLineChange[]).map((c) => ({ ...c, lineNo: c.lineNo + offset })) });
+      const oldLines = sent.split("\n");
+      const newLines = body.text.split("\n");
+      const changes =
+        oldLines.length === newLines.length
+          ? newLines.flatMap((text, i) => {
+              if (text === oldLines[i]) return [];
+              const line = view!.state.doc.line(range.first + i);
+              return [{ from: line.from, to: line.to, insert: text }];
+            })
+          : [{ from, to, insert: body.text }];
+      if (changes.length > 0) {
+        view.focus();
+        view.dispatch({ changes, userEvent: "input.convert" });
+      }
+    } catch (e: unknown) {
+      setConversion({ changed: [], error: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setConverting(false);
     }
+  };
+
+  /** `lineNo` counts from 0, as KanaLineChange does. */
+  const jumpToLine = (lineNo: number) => {
+    if (!view || lineNo < 0 || lineNo >= view.state.doc.lines) return;
+    const line = view.state.doc.line(lineNo + 1);
+    view.focus();
+    view.dispatch({ selection: { anchor: line.from }, scrollIntoView: true });
   };
 
   /** Gives every unmarked copy of `word` the markup it has elsewhere (the suggestion is recomputed from the text as it is now). */
@@ -884,33 +885,49 @@ export function LyricsStep(props: LyricsStepProps) {
             </span>
           </div>
           <div class="daw-cm-toolbar-right">
-            <button class="daw-btn daw-btn-xs" title="Select all text (Ctrl+A)" onClick={selectAll}>
+            <Show when={(props.language ?? "en") === "ja"}>
+              <button
+                class="win-button ds-btn-xs"
+                title={
+                  !hasJapanese()
+                    ? selectedLines()
+                      ? "The selected lines have no kanji or kana"
+                      : "Paste lyrics in kanji or kana first"
+                    : `Rewrite the ${selectedLines() ? "selected " : ""}lines written in kanji or kana as romaji, for you to review (Ctrl+Z undoes it). Select lines to convert only those.`
+                }
+                disabled={converting() || !hasJapanese()}
+                onClick={() => void convertJapanese()}
+              >
+                <i class={`bi bi-${converting() ? "hourglass-split" : "translate"}`} /> {converting() ? "Converting…" : selectedLines() ? "Convert selection to romaji" : "Convert from Japanese text"}
+              </button>
+            </Show>
+            <button class="win-button ds-btn-xs" title="Select all text (Ctrl+A)" onClick={selectAll}>
               <i class="bi bi-check2-all" /> Select All
             </button>
-            <button class="daw-btn daw-btn-xs" title="Copy all lyrics to clipboard" onClick={copyAll}>
+            <button class="win-button ds-btn-xs" title="Copy all lyrics to clipboard" onClick={copyAll}>
               <i class={`bi bi-${copied() ? "check-lg" : "clipboard"}`} /> {copied() ? "Copied!" : "Copy All"}
             </button>
-            <button class="daw-btn daw-btn-xs" title="Split syllables in word at cursor" onClick={splitWordAtCursor}>
+            <button class="win-button ds-btn-xs" title="Split syllables in word at cursor" onClick={splitWordAtCursor}>
               <i class="bi bi-scissors" /> Split Word
             </button>
-            <button class="daw-btn daw-btn-xs" title="Insert syllable divider (|) at cursor" onClick={insertPipe}>
+            <button class="win-button ds-btn-xs" title="Insert syllable divider (|) at cursor" onClick={insertPipe}>
               <b>|</b> Pipe
             </button>
             <button
-              class="daw-btn daw-btn-xs"
-              classList={{ "daw-btn-accent": wordWrap() }}
+              class="win-button ds-btn-xs"
+              classList={{ active: wordWrap() }}
               title={wordWrap() ? "Line wrapping enabled (click to disable)" : "Line wrapping disabled (click to enable)"}
               onClick={() => setWordWrap(!wordWrap())}
             >
               <i class="bi bi-text-wrap" /> Wrap
             </button>
-            <button class="daw-btn daw-btn-xs daw-btn-danger-ghost" title="Clear lyrics text" onClick={clearAll}>
+            <button class="win-button ds-btn-xs daw-btn-err daw-btn-ghost" title="Clear lyrics text" onClick={clearAll}>
               <i class="bi bi-trash3" />
             </button>
           </div>
         </header>
 
-        <div class="daw-cm-host" ref={editorContainer} />
+        <div class="daw-cm-host daw-cm-numbered" ref={editorContainer} />
       </div>
 
       <aside class="daw-wizard-check">
@@ -921,6 +938,39 @@ export function LyricsStep(props: LyricsStepProps) {
 
         <Show when={props.check && !props.check.ok && props.check.error}>
           <div class="daw-wizard-error">{props.check?.error ?? ""}</div>
+        </Show>
+
+        <Show when={conversion()}>
+          {(c) => (
+            <>
+              <header class="daw-section-title">Converted from Japanese text</header>
+              <Show when={c().error}>
+                <div class="daw-wizard-error">{c().error}</div>
+              </Show>
+              <Show when={!c().error}>
+                <p class="daw-wizard-note">
+                  {c().changed.length === 0
+                    ? "No line was in kanji or kana."
+                    : `${c().changed.length} line${c().changed.length === 1 ? "" : "s"} rewritten as romaji. Check each reading against how it is sung; Ctrl+Z undoes the conversion.`}
+                </p>
+                <For each={c().changed}>
+                  {(ch) => (
+                    <div class="daw-dict-row" style={{ cursor: "pointer" }} title="Go to this line" onClick={() => jumpToLine(ch.lineNo)}>
+                      <div class="daw-dict-word">
+                        <span>{ch.before}</span>
+                      </div>
+                      <div>
+                        <code>{ch.after}</code>
+                      </div>
+                      <Show when={ch.foreign.length > 0}>
+                        <p class="daw-wizard-note">Read as Japanese, check: {ch.foreign.join(", ")}</p>
+                      </Show>
+                    </div>
+                  )}
+                </For>
+              </Show>
+            </>
+          )}
         </Show>
 
         <Show when={unknownWords().length > 0}>
@@ -945,7 +995,7 @@ export function LyricsStep(props: LyricsStepProps) {
                     onInput={(e) => setDrafts({ ...drafts(), [u.key]: e.currentTarget.value })}
                     onKeyDown={(e) => e.key === "Enter" && void add(u.key, u.word)}
                   />
-                  <button class="daw-btn daw-btn-sm daw-btn-accent" disabled={(drafts()[u.key] ?? "").trim() === ""} onClick={() => void add(u.key, u.word)}>
+                  <button class="win-button ds-btn-sm primary" disabled={(drafts()[u.key] ?? "").trim() === ""} onClick={() => void add(u.key, u.word)}>
                     Add
                   </button>
                 </div>
@@ -978,7 +1028,7 @@ export function LyricsStep(props: LyricsStepProps) {
               <div class="daw-dict-entry">
                 <span class="daw-hl-custom">{key}</span>
                 <code>{phones.join(" ")}</code>
-                <button class="daw-icon-btn" title="Remove" onClick={() => props.onRemovePronunciation(key)}>
+                <button class="win-button ds-btn-icon" title="Remove" onClick={() => props.onRemovePronunciation(key)}>
                   <i class="bi bi-x-lg" />
                 </button>
               </div>

@@ -192,7 +192,7 @@ export function solveLineModel(input: Omit<SolveInput, 'weights'> & { model: Lin
     sk.cands = t.map((x) => [x]);
     applyPath(line, sk, t.map(() => 0));
   }
-  joinLineEnds(lines, linePins, [...input.evidence.rmvpeNotes, ...input.evidence.harmoNotes], D);
+  joinLineEnds(lines, linePins, [...input.evidence.rmvpeNotes, ...input.evidence.harmoNotes], input.evidence.f0Hz, input.evidence.breaths, D);
   clipLineOverlaps(lines, new Set(pinnedEnd.keys()));
   fitLineExtents(lines);
   return { lines };

@@ -1,0 +1,162 @@
+# Builds Mecari (google/mecari, Apache-2.0) to WebAssembly for the lyrics wizard's "Convert from Japanese text" step and tests the
+# kanji/kana -> romaji conversion against it. Bazel runs only here, inside Mecari's own CI image; users download the result with
+# `bun run fetch-models`.
+#
+# - Pull requests and pushes: build, then run tests/unit/kana.test.ts with the real WebAssembly module. The sha256 and size of
+#   each built file are printed as a notice, to be copied into models.json.
+# - Manual run with "publish" ticked: also uploads the built files to the models-v2 release, after checking that they match
+#   models.json. Nothing is uploaded otherwise.
+
+name: Mecari WebAssembly
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/mecari-wasm.yml
+      - scripts/mecari/**
+      - scripts/models.ts
+      - models.json
+      - packages/lyricsync/src/lyrics/kana*.ts
+      - packages/lyricsync/tests/unit/kana.test.ts
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/mecari-wasm.yml
+      - scripts/mecari/**
+      - scripts/models.ts
+      - models.json
+      - packages/lyricsync/src/lyrics/kana*.ts
+      - packages/lyricsync/tests/unit/kana.test.ts
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Upload the built files to the models-v2 release (they must match models.json)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Mecari to WebAssembly
+    runs-on: ubuntu-24.04
+    container:
+      image: gcr.io/google.com/absl-177019/oss-linux-latest@sha256:fd9e2ce179533e027466d47157a7581aec99de5a72b46ac43165a5d58855d3ba
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Bazel
+        uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86 # 0.19.0
+        with:
+          bazelisk-cache: true
+          disk-cache: mecari-wasm-${{ hashFiles('scripts/mecari/build-wasm.sh') }}
+          external-cache: true
+          repository-cache: true
+
+      - name: Build
+        run: scripts/mecari/build-wasm.sh release/mecari .cache/mecari-src
+
+      - name: Report hashes
+        run: |
+          cd release/mecari
+          for f in mecari_wasm_wrapper.cjs mecari_wasm_wrapper.wasm; do
+            echo "::notice title=${f}::sha256 $(sha256sum "$f" | cut -d' ' -f1) size $(stat -c %s "$f")"
+          done
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: mecari-wasm
+          path: release/mecari/
+          if-no-files-found: error
+
+  test:
+    name: Test kana conversion with Mecari
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: mecari-wasm
+          path: packages/lyricsync/models/mecari
+
+      - name: Fetch Mecari's pronunciation model
+        run: bun scripts/models.ts fetch --only packages/lyricsync/models/mecari/mecari_prons.bin.xz
+
+      - name: Run tests
+        working-directory: packages/lyricsync
+        env:
+          MECARI_REQUIRED: "1"
+        run: |
+          set -o pipefail
+          bun test tests/unit/kana.test.ts 2>&1 | tee ../../kana-test.log
+          if grep -q '^MECARI_SAMPLE ' ../../kana-test.log; then
+            echo "::notice title=Mecari conversion sample::$(grep '^MECARI_SAMPLE ' ../../kana-test.log | head -1 | cut -c15- | head -c 3000)"
+          fi
+
+      - name: Report failures
+        if: failure()
+        run: |
+          test -f kana-test.log || exit 0
+          grep -E '(fail|error|Expected|Received)' kana-test.log | head -20 | while IFS= read -r line; do
+            echo "::error title=kana.test.ts::${line}"
+          done
+
+  publish:
+    name: Upload to the models-v2 release
+    needs: [build, test]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: mecari-wasm
+          path: packages/lyricsync/models/mecari
+
+      - name: Check the files match models.json
+        run: |
+          bun scripts/models.ts fetch --only packages/lyricsync/models/mecari/mecari_prons.bin.xz
+          bun scripts/models.ts verify --only packages/lyricsync/models/mecari/
+          for f in mecari_wasm_wrapper.cjs mecari_wasm_wrapper.wasm; do
+            grep -q "\"asset\": \"lyricsync.mecari.${f}\"" models.json || { echo "::error::models.json has no entry for ${f}"; exit 1; }
+          done
+
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          tag=$(jq -r .tag models.json)
+          dir=$(mktemp -d)
+          for f in mecari_wasm_wrapper.cjs mecari_wasm_wrapper.wasm; do
+            cp "packages/lyricsync/models/mecari/${f}" "${dir}/lyricsync.mecari.${f}"
+          done
+          existing=$(gh release view "${tag}" --repo "${REPO}" --json assets --jq '.assets[].name')
+          for f in "${dir}"/*; do
+            name=$(basename "$f")
+            if grep -qx "${name}" <<<"${existing}"; then
+              echo "${name} is already on ${tag}; leaving it as it is"
+            else
+              gh release upload "${tag}" "$f" --repo "${REPO}"
+            fi
+          done

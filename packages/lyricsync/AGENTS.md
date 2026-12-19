@@ -10,7 +10,7 @@ Terse operating guide for automated agents. Human-oriented docs: `README.md`, `d
 
 1. An **isolated vocal stem** (WAV preferred).
 2. **Every sung line** of the lyrics, in order, as `.txt` (one line per line) or `.json`.
-3. Language: `en` or `ja` (romaji). Nothing else is supported.
+3. Language: `en` or `ja` (romaji). Nothing else is supported. Japanese in kanji/kana: convert it first with `japaneseLyricsToRomaji(text)` (needs `bun run fetch-models`), then review the lines it lists.
 4. Beats: either the full mix **and the song's approximate BPM** (`--mix song.wav --bpm N`) or a `beatsync` JSON (`--beats file.json`). Never guess the BPM; a wrong tempo gives wrong beats.
 
 ## Commands (always pass `--json`; progress is on stderr, the result is one JSON document on stdout)

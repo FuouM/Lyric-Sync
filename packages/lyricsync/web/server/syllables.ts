@@ -12,12 +12,14 @@ import {
   parseLyricsText,
   Session,
   syllableCount,
-  type LineAnchor,
+  setBoundary,
+  validateAnchors,
   type Pronunciations,
   type SyllableChange,
 } from "../../src/index.ts";
 import { isRecord, isStringArray } from "../../src/guards.ts";
 import { findSongDir, songInputs, type SongsRoots } from "../../src/song-folder.ts";
+import { backupSongFiles } from "../../src/song-backups.ts";
 import { calibrationFromSolve, checkLyrics, syncLines } from "./wizard.ts";
 import { inferenceDevice } from "./device.ts";
 
@@ -37,6 +39,76 @@ let job: ReanalyzeJob | null = null;
 
 export function currentReanalyzeJob(): ReanalyzeJob | null {
   return job;
+}
+
+/**
+ * The longest in-order matching of `a` to `b` (longest common subsequence under `same`): for each item of `a`, the index of
+ * its partner in `b`, or null. Partners keep their order, so the k-th copy of a repeated line pairs with the k-th copy.
+ */
+export function matchInOrder<A, B>(a: readonly A[], b: readonly B[], same: (x: A, y: B) => boolean): Array<number | null> {
+  const n = a.length;
+  const m = b.length;
+  // len[i][j]: LCS length of a[i..] and b[j..]
+  const len = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      len[i]![j] = same(a[i]!, b[j]!) ? len[i + 1]![j + 1]! + 1 : Math.max(len[i + 1]![j]!, len[i]![j + 1]!);
+    }
+  }
+  const out: Array<number | null> = new Array(n).fill(null);
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (same(a[i]!, b[j]!) && len[i]![j] === len[i + 1]![j + 1]! + 1) out[i++] = j++;
+    else if (len[i + 1]![j]! >= len[i]![j + 1]!) i++;
+    else j++;
+  }
+  return out;
+}
+
+/**
+ * The lines an edit changed in place: `matched` is matchInOrder's answer for the new lines (null = changed). A run of changed new
+ * lines between two matched ones pairs in order with the old lines between their partners, when both runs have the same length
+ * (lines edited, none added or removed there). For each new line, its old line's index, or null (matched lines stay null).
+ */
+export function pairEditedLines(matched: ReadonlyArray<number | null>, oldCount: number): Array<number | null> {
+  const out: Array<number | null> = new Array(matched.length).fill(null);
+  for (let i = 0; i < matched.length; ) {
+    if (matched[i] !== null) {
+      i++;
+      continue;
+    }
+    let end = i;
+    while (end < matched.length && matched[end] === null) end++;
+    const oldFrom = i === 0 ? 0 : matched[i - 1]! + 1;
+    const oldTo = end === matched.length ? oldCount : matched[end]!;
+    if (oldTo - oldFrom === end - i) for (let k = i; k < end; k++) out[k] = oldFrom + (k - i);
+    i = end;
+  }
+  return out;
+}
+
+/**
+ * The words of an edited line that keep the old line's pins: the common prefix and suffix of the two word lists (`newKeys`,
+ * `oldKeys`: word text and syllable count). When they overlap (a repeated word was added or removed) the old words are split
+ * between them, so both line edges stay: "ah-ah ah-ah" -> "ah-ah ah-ah ah-ah" pairs the first and the last word and leaves the
+ * middle one new. For each new word, its old word's index or null; `prefix`/`suffix` are the paired counts at each end.
+ */
+export function carriedWords(newKeys: readonly string[], oldKeys: readonly string[]): { words: Array<number | null>; prefix: number; suffix: number } {
+  const n = Math.min(newKeys.length, oldKeys.length);
+  let p = 0;
+  while (p < n && newKeys[p] === oldKeys[p]) p++;
+  let s = 0;
+  while (s < n && newKeys[newKeys.length - 1 - s] === oldKeys[oldKeys.length - 1 - s]) s++;
+  if (p + s > n) {
+    s = Math.min(s, Math.floor(n / 2));
+    p = Math.min(p, n - s);
+    s = Math.min(s, n - p);
+  }
+  const words: Array<number | null> = new Array(newKeys.length).fill(null);
+  for (let k = 0; k < p; k++) words[k] = k;
+  for (let k = 1; k <= s; k++) words[newKeys.length - k] = oldKeys.length - k;
+  return { words, prefix: p, suffix: s };
 }
 
 export function parseSplitLines(raw: unknown): EditorSplitLine[] {
@@ -124,6 +196,7 @@ export function reanalyze(roots: SongsRoots, id: string, lines: EditorSplitLine[
       // A re-split word has other syllables than the "+" joins were written for.
       delete syncWords[k]!.sylJoin;
     });
+    backupSongFiles(findSongDir(roots, id)!, ["user_input/lyrics.sync.json"], "reanalyze");
     fs.writeFileSync(project.syncFile, `${JSON.stringify(sync, null, 2)}\n`, "utf8");
   }
 
@@ -152,9 +225,90 @@ export function reanalyze(roots: SongsRoots, id: string, lines: EditorSplitLine[
   return current;
 }
 
+/** A section of lyrics.calibrated.json. */
+export interface CalSection {
+  id: string;
+  name: string;
+  start: number;
+  end: number;
+}
+
+const isCalSection = (s: unknown): s is CalSection =>
+  isRecord(s) && typeof s.id === "string" && typeof s.name === "string" && typeof s.start === "number" && typeof s.end === "number";
+
+/**
+ * The sections after Edit Lyrics: the timing's own sections (`old`: the times set in the editor, and sections added there without a
+ * header) with only the header edits applied. `baseHeaders` are the `[Section]` headers of the text the edit started from, `headers`
+ * those of the new text, `fresh` the sections the new headers give (sectionsFromOutline: one per header, in order).
+ * - A renamed header renames its section; its times stay.
+ * - A removed header removes its section; the section before it takes its time (the one after it, when it was the first).
+ * - An added header splits the section its fresh start falls in (or is appended up to `songEnd`).
+ * - A header whose section was removed in the editor stays removed. Without old sections the fresh ones are used.
+ */
+export function carrySections(old: readonly CalSection[], baseHeaders: readonly string[], headers: readonly string[], fresh: readonly CalSection[], songEnd: number): CalSection[] {
+  if (old.length === 0) return fresh.map((s) => ({ ...s }));
+  const same = matchInOrder(headers, baseHeaders, (a, b) => a === b);
+  const renamed = pairEditedLines(same, baseHeaders.length);
+  const sectionOf = matchInOrder(baseHeaders, old, (h, s) => h === s.name);
+  const out = old.map((s) => ({ ...s }));
+  const usedBase = new Set<number>();
+  const added: CalSection[] = [];
+  headers.forEach((name, k) => {
+    const b = same[k] ?? renamed[k] ?? null;
+    if (b === null) {
+      added.push(fresh[k]!);
+      return;
+    }
+    usedBase.add(b);
+    const si = sectionOf[b];
+    if (si !== null && si !== undefined) out[si]!.name = name;
+  });
+  const drop = new Set<number>();
+  baseHeaders.forEach((_, b) => {
+    const si = sectionOf[b];
+    if (!usedBase.has(b) && si !== null && si !== undefined) drop.add(si);
+  });
+
+  const kept: CalSection[] = [];
+  let firstStart: number | null = null;
+  out.forEach((s, i) => {
+    if (!drop.has(i)) {
+      if (kept.length === 0 && firstStart !== null) s.start = firstStart;
+      kept.push(s);
+      return;
+    }
+    const prev = kept.at(-1);
+    if (prev) prev.end = s.end;
+    else firstStart ??= s.start;
+  });
+
+  for (const a of added) {
+    let id = a.id;
+    for (let n = 2; kept.some((s) => s.id === id); n++) id = `${a.id}_${n}`;
+    const t = a.start;
+    const containing = kept.findIndex((s) => t > s.start && t < s.end);
+    if (containing >= 0) {
+      const sec = kept[containing]!;
+      kept.splice(containing + 1, 0, { id, name: a.name, start: t, end: sec.end });
+      sec.end = t;
+      continue;
+    }
+    const next = kept.findIndex((s) => s.start >= t);
+    kept.splice(next >= 0 ? next : kept.length, 0, { id, name: a.name, start: t, end: next >= 0 ? kept[next]!.start : Math.max(t, songEnd) });
+  }
+  return kept;
+}
+
 export interface UpdateLyricsInput {
   text: string;
+  /** The lyrics text the edit started from: its `[Section]` headers tell which header edits to apply to the timing's sections. */
+  baseText: string;
   pronunciations?: Pronunciations;
+  /**
+   * The timing whose pins (and sections) the new lyrics keep, when it is not the saved file: a backup the editor switched to
+   * (File > Backups…) whose lyrics are being restored. Same shape as lyrics.calibrated.json.
+   */
+  calibration?: unknown;
 }
 
 export function updateLyrics(
@@ -194,14 +348,80 @@ export function updateLyrics(
     words?: RawCalWord[];
   }
   interface RawCalDoc {
+    sections?: unknown;
     lines?: RawCalLine[];
   }
   let oldCal: RawCalDoc | null = null;
-  if (fs.existsSync(calFile)) {
+  if (input.calibration !== undefined) {
+    if (!isRecord(input.calibration) || !Array.isArray(input.calibration.lines)) throw new Error("calibration must be a timing document with lines.");
+    oldCal = input.calibration as RawCalDoc;
+  } else if (fs.existsSync(calFile)) {
     try {
       oldCal = JSON.parse(fs.readFileSync(calFile, "utf8")) as RawCalDoc;
     } catch {}
   }
+
+  // Derive preserved anchors from oldCal. Each new line takes the pins of the old line it matches (same text, words and syllable
+  // counts), matched in order so a repeated line (a chorus) keeps its own pins, not the first copy's. A line the edit changed in
+  // place keeps the pins of its unchanged words (carriedWords).
+  const anchors = emptyAnchors();
+  const oldLines = oldCal && Array.isArray(oldCal.lines) ? oldCal.lines : [];
+  const oldSyllables = (ow: RawCalWord) => (Array.isArray(ow.sylText) ? ow.sylText.length : Array.isArray(ow.syl) ? ow.syl.length : 0);
+  const sameLine = (newLine: (typeof def.lines)[number], ol: RawCalLine) =>
+    ol.text === newLine.text &&
+    Array.isArray(ol.words) &&
+    ol.words.length === newLine.words.length &&
+    newLine.words.every((nw, wi) => nw.syllables.length === oldSyllables(ol.words![wi]!));
+  const matched = matchInOrder(def.lines, oldLines, sameLine);
+  const edited = pairEditedLines(matched, oldLines.length);
+  /** Per new line: the old line, whether it is the same line, and per word the old word's pin flags it keeps (null: none). */
+  const carry = def.lines.map((newLine, li) => {
+    const whole = matched[li] !== null;
+    const oi = matched[li] ?? edited[li] ?? null;
+    const ol = oi === null ? undefined : oldLines[oi];
+    if (!ol || !Array.isArray(ol.words)) return null;
+    const words = ol.words;
+    const flagsOf = (ow: RawCalWord) => {
+      const n = oldSyllables(ow);
+      return Array.from({ length: n }, (_, s) => ol.calibrated === true || (ow.sylCalibrated?.length === n ? ow.sylCalibrated[s] === true : ow.calibrated === true));
+    };
+    const keys = (ws: Array<{ w?: string }>, count: (k: number) => number) => ws.map((w, k) => `${w.w ?? ""}\u0000${count(k)}`);
+    const pairs = whole
+      ? { words: words.map((_, k) => k as number | null), prefix: words.length, suffix: 0 }
+      : carriedWords(keys(newLine.words, (k) => newLine.words[k]!.syllables.length), keys(words, (k) => oldSyllables(words[k]!)));
+    const flags = pairs.words.map((owi) => (owi === null ? null : flagsOf(words[owi]!)));
+    if (!whole) {
+      // The syllables facing the edit lose their pin: their edge there must move to make room for (or close) the change.
+      const facingEnd = pairs.prefix > 0 ? flags[pairs.prefix - 1] : null;
+      if (facingEnd) facingEnd[facingEnd.length - 1] = false;
+      const facingStart = pairs.suffix > 0 ? flags[newLine.words.length - pairs.suffix] : null;
+      if (facingStart) facingStart[0] = false;
+    }
+    return { ol, whole, words: pairs.words.map((owi) => (owi === null ? null : words[owi]!)), flags };
+  });
+  // The pins are the ones Auto-time takes from the same flags (realign.ts / importCalibrated): both edges of each flagged
+  // syllable (all of them on a calibrated line). Pinning less would let this solve move a flagged syllable's edge, and the
+  // carried flag would then pin wherever it landed.
+  for (const [li, newLine] of def.lines.entries()) {
+    const c = carry[li];
+    if (!c) continue;
+    let flat = 0;
+    for (const [wi, nw] of newLine.words.entries()) {
+      const ow = c.words[wi];
+      const n = nw.syllables.length;
+      for (let s = 0; s < n; s++) {
+        const syl = ow?.syl?.[s];
+        if (!c.flags[wi]?.[s] || !syl) continue;
+        setBoundary(anchors, def, li, flat + s, syl[0]);
+        setBoundary(anchors, def, li, flat + s + 1, syl[1]);
+      }
+      flat += n;
+    }
+  }
+  validateAnchors(anchors, def);
+
+  // The edit rewrites the lyrics and, after the solve, the lead's calibration: keep them as they are now.
+  backupSongFiles(dir, ["user_input/lyrics.txt", "user_input/lyrics.sync.json", "user_input/lyrics.calibrated.json"], "edit-lyrics");
 
   // Write user_input/lyrics.txt
   fs.writeFileSync(path.join(dir, "user_input", "lyrics.txt"), input.text.endsWith("\n") ? input.text : `${input.text}\n`, "utf8");
@@ -210,55 +430,6 @@ export function updateLyrics(
   const syncFile = path.join(dir, "user_input", "lyrics.sync.json");
   const syncData = { language: def.language, lines: syncLines(parsed) };
   fs.writeFileSync(syncFile, `${JSON.stringify(syncData, null, 2)}\n`, "utf8");
-
-  // Derive preserved anchors from oldCal
-  const anchors = emptyAnchors();
-  if (oldCal && Array.isArray(oldCal.lines)) {
-    for (let li = 0; li < def.lines.length; li++) {
-      const newLine = def.lines[li]!;
-      const oldLine = oldCal.lines.find(
-        (ol) => ol.text === newLine.text && Array.isArray(ol.words) && ol.words.length === newLine.words.length
-      );
-      if (oldLine) {
-        let sylsMatch = true;
-        for (let wi = 0; wi < newLine.words.length; wi++) {
-          const nw = newLine.words[wi]!;
-          const ow = oldLine.words![wi]!;
-          const owSylLen = Array.isArray(ow.sylText) ? ow.sylText.length : Array.isArray(ow.syl) ? ow.syl.length : 0;
-          if (nw.syllables.length !== owSylLen) {
-            sylsMatch = false;
-            break;
-          }
-        }
-        if (sylsMatch) {
-          const m = syllableCount(newLine);
-          const lineAnchor: LineAnchor = {};
-          if (oldLine.calibrated === true) {
-            if (typeof oldLine.start === "number") lineAnchor.start = oldLine.start;
-            if (typeof oldLine.end === "number") lineAnchor.end = oldLine.end;
-          }
-          let boundaryIdx = 0;
-          const boundaries: Record<string, number> = {};
-          for (let wi = 0; wi < newLine.words.length; wi++) {
-            const ow = oldLine.words![wi]!;
-            const sylCount = newLine.words[wi]!.syllables.length;
-            for (let si = 0; si < sylCount; si++) {
-              if (boundaryIdx > 0 && boundaryIdx < m) {
-                if (ow.sylCalibrated?.[si] === true && Array.isArray(ow.syl?.[si]) && typeof ow.syl[si]![0] === "number") {
-                  boundaries[String(boundaryIdx)] = ow.syl[si]![0];
-                }
-              }
-              boundaryIdx++;
-            }
-          }
-          if (Object.keys(boundaries).length > 0) lineAnchor.boundaries = boundaries;
-          if (lineAnchor.start !== undefined || lineAnchor.end !== undefined || lineAnchor.boundaries !== undefined) {
-            anchors.lines[String(li)] = lineAnchor;
-          }
-        }
-      }
-    }
-  }
 
   // Update workspace session
   const session = Session.open(inputs.workspaceDir);
@@ -284,6 +455,7 @@ export function updateLyrics(
           : result.lyrics.lines.at(-1)!.end;
       const outline = lyricsSectionOutline(input.text);
       const newCal = calibrationFromSolve(session.definition, result.lyrics.lines, outline, songEnd, parsed.sylJoin) as Record<string, unknown> & {
+        sections: CalSection[];
         lines: Array<{
           i: number;
           text: string;
@@ -301,23 +473,29 @@ export function updateLyrics(
           }>;
         }>;
       };
-      // Carry forward sylCalibrated flags from oldCal
-      if (oldCal && Array.isArray(oldCal.lines)) {
-        for (const nl of newCal.lines) {
-          const ol = oldCal.lines.find((o) => o.text === nl.text && o.words?.length === nl.words?.length);
-          if (ol) {
-            for (let wi = 0; wi < nl.words.length; wi++) {
-              const nw = nl.words[wi]!;
-              const ow = ol.words![wi]!;
-              if (ow && nw.w === ow.w && nw.sylText?.length === ow.sylText?.length) {
-                if (Array.isArray(ow.sylCalibrated)) nw.sylCalibrated = [...ow.sylCalibrated];
-                if (ow.calibrated) nw.calibrated = true;
-              }
-            }
-            if (ol.calibrated) nl.calibrated = true;
+      // Carry the pin flags: a same line keeps its own; an edited line keeps those of its unchanged words (as pinned above).
+      for (const [li, nl] of newCal.lines.entries()) {
+        const c = carry[li];
+        if (!c) continue;
+        for (let wi = 0; wi < nl.words.length; wi++) {
+          const nw = nl.words[wi]!;
+          const ow = c.words[wi];
+          if (!ow || nw.w !== ow.w || nw.sylText?.length !== ow.sylText?.length) continue;
+          if (c.whole) {
+            if (Array.isArray(ow.sylCalibrated)) nw.sylCalibrated = [...ow.sylCalibrated];
+            if (ow.calibrated) nw.calibrated = true;
+          } else if (c.flags[wi]?.some(Boolean)) {
+            nw.sylCalibrated = [...c.flags[wi]!];
+            if (c.flags[wi]!.every(Boolean)) nw.calibrated = true;
           }
         }
+        if (c.whole && c.ol.calibrated) nl.calibrated = true;
       }
+
+      // Sections: the timing's own (moved or added in the editor) stay; only the header edits of this Edit Lyrics apply to them.
+      const oldSections = oldCal && Array.isArray(oldCal.sections) && oldCal.sections.every(isCalSection) ? oldCal.sections : [];
+      const names = (text: string) => lyricsSectionOutline(text).map((o) => o.name);
+      newCal.sections = carrySections(oldSections, names(input.baseText), outline.map((o) => o.name), newCal.sections, songEnd);
 
       fs.writeFileSync(calFile, `${JSON.stringify(newCal, null, 2)}\n`, "utf8");
       say(`Done in ${((Date.now() - t0) / 1000).toFixed(1)} s (${result.lyrics.lines.length} lines timed).`);

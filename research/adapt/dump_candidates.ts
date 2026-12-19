@@ -89,7 +89,7 @@ function solveAndDump(id: string, mode: 'anchored' | 'free', s: Omit<SolveInput,
     const m1 = chainMarginals(sk.cands, { u, pair });
     pending.push({ sk, pins: lp.pins, u, m25, m1, path, raw, le });
   }
-  joinLineEnds(lines, linePins, [...input.evidence.rmvpeNotes, ...input.evidence.harmoNotes], D);
+  joinLineEnds(lines, linePins, [...input.evidence.rmvpeNotes, ...input.evidence.harmoNotes], input.evidence.f0Hz, input.evidence.breaths, D);
   clipLineOverlaps(lines, new Set(pinnedEnd.keys()));
   fitLineExtents(lines);
 

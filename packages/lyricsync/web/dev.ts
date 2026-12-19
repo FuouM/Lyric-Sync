@@ -10,10 +10,13 @@
 //   POST /api/wizard/check { text, language, pronunciations }   lints lyrics: every word problem (unknown words), or counts,
 //                                          sections and automatic syllable splits. Always 200; `ok` says whether they are usable.
 //   POST /api/wizard/pronounce { language, input }   phones for a hand-added pronunciation ("sounds like" words, or phones).
-//   POST /api/wizard/create  (multipart: id, language, bpm, tempoChanges (JSON [{at, bpm}]), firstDownbeat, lyrics, pronunciations, mix, vocal)   new song + build.
+//   POST /api/wizard/kana { text }       Japanese lyrics in kanji/kana -> romaji (server/wizard.ts convertJapanese): { ok, text,
+//                                          changed: [{ lineNo, before, after, foreign }] } or { ok: false, error }.
+//   POST /api/wizard/create  (multipart: id, language, bpm, exactBpm ("1": grid: fixed), tempoChanges (JSON [{at, bpm}]), firstDownbeat, lyrics, pronunciations, mix, vocal)   new song + build.
 //   POST /api/wizard/resume { id }        continues a failed build.
 //   GET  /api/wizard/job                  the current or last build: state and log.
 //   GET/PUT /api/project/<id>/file/<path> song folder files (server/project-files.ts), for songs opened without the folder picker.
+//   GET /api/project/<id>/list/backups[/...] the backup snapshots (server/project-files.ts).
 //   GET  /api/lyrics/<id>/splits          the analysed syllables per editor line and word, and whether the evidence is current.
 //   POST /api/lyrics/<id>/reanalyze { lines }   writes the editor's syllable splits (server/syllables.ts) and re-prepares.
 //   GET  /api/lyrics/job                  the current or last re-analysis: state and log.
@@ -33,11 +36,11 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createServer, type Plugin } from "vite";
 import { handleRealign } from "./server/realign.ts";
-import { checkLyrics, createSong, currentJob, parsePronunciations, resumeSong } from "./server/wizard.ts";
+import { checkLyrics, convertJapanese, createSong, currentJob, parsePronunciations, resumeSong } from "./server/wizard.ts";
 import { parseTempoChanges, parseTempoMap, readTempoMap, refitTempoMap, SongNotFoundError } from "./server/beats.ts";
-import { ProjectFileError, readProjectFile, writeProjectFile } from "./server/project-files.ts";
+import { listProjectDir, ProjectFileError, readProjectFile, writeProjectFile } from "./server/project-files.ts";
 import { analysedSplits, currentReanalyzeJob, parseSplitLines, reanalyze, updateLyrics } from "./server/syllables.ts";
-import { findSongDir } from "../src/song-folder.ts";
+import { findSongDir, songInputs } from "../src/song-folder.ts";
 import { deviceConfig, isInferenceDevice, setInferenceDevice } from "./server/device.ts";
 import { isRecord } from "../src/guards.ts";
 import {
@@ -230,6 +233,11 @@ const localApi: Plugin = {
             return send(res, 200, { ok: false, error: e instanceof Error ? e.message : String(e) });
           }
         }
+        if (route === "POST /kana") {
+          const body: unknown = await (await toRequest(req)).json();
+          if (!isRecord(body) || typeof body.text !== "string") return send(res, 400, { error: "BAD_REQUEST", message: "Needs text." });
+          return send(res, 200, await convertJapanese(body.text));
+        }
         if (route === "GET /suggest") {
           const url = new URL(`http://localhost${req.url ?? "/"}`);
           const q = (url.searchParams.get("q") ?? "").trim().toLowerCase();
@@ -305,6 +313,7 @@ const localApi: Plugin = {
               bpm: Number(form.get("bpm")),
               tempoChanges: parseTempoChanges(JSON.parse(tempoChanges)),
               firstDownbeat: typeof downbeat === "string" && downbeat.trim() !== "" ? Number(downbeat) : null,
+              grid: form.get("exactBpm") === "1" ? "fixed" : "tracked",
               lyrics,
               pronunciations: parsePronunciations(JSON.parse(pronunciations), language),
               mix,
@@ -348,6 +357,15 @@ const localApi: Plugin = {
         } catch (e: unknown) {
           if (e instanceof SongNotFoundError) return send(res, 404, { error: "NOT_FOUND", message: e.message });
           return fail(res, 422, e);
+        }
+      }
+      const list = /^\/([^/]+)\/list\/(.+)$/.exec(raw);
+      if (list && req.method === "GET") {
+        try {
+          return send(res, 200, listProjectDir(ROOT_LIST, decodeURIComponent(list[1]!), decodeURIComponent(list[2]!)));
+        } catch (e: unknown) {
+          if (e instanceof ProjectFileError) return send(res, e.status, { error: "FILE", message: e.message });
+          return fail(res, 500, e);
         }
       }
       const m = /^\/([^/]+)\/file\/(.+)$/.exec(raw);
@@ -399,16 +417,17 @@ const localApi: Plugin = {
         }
         if (m?.[1] === "POST" && m[3] === "update") {
           const body: unknown = await (await toRequest(req)).json();
-          if (!isRecord(body) || typeof body.text !== "string") {
-            return send(res, 400, { error: "BAD_REQUEST", message: "Needs text." });
+          if (!isRecord(body) || typeof body.text !== "string" || typeof body.baseText !== "string") {
+            return send(res, 400, { error: "BAD_REQUEST", message: "Needs text and baseText (the lyrics the edit started from)." });
           }
           const build = currentJob();
           try {
-            const prons = isRecord(body.pronunciations) ? parsePronunciations(body.pronunciations, "en") : undefined;
+            const id = decodeURIComponent(m[2]!);
+            const prons = isRecord(body.pronunciations) ? parsePronunciations(body.pronunciations, songInputs(ROOT_LIST, id).language) : undefined;
             const job = updateLyrics(
               ROOT_LIST,
-              decodeURIComponent(m[2]!),
-              { text: body.text, pronunciations: prons },
+              id,
+              { text: body.text, baseText: body.baseText, pronunciations: prons, ...(body.calibration !== undefined ? { calibration: body.calibration } : {}) },
               build?.state === "running" ? `The build of ${build.project} is running. Wait for it to finish.` : null
             );
             return send(res, 202, { job });

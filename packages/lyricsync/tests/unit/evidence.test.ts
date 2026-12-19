@@ -9,6 +9,7 @@ import { despikeF0, smoothAndSegmentNotes } from '../../src/evidence/pitch.ts';
 import { loadEvidence, saveEvidence } from '../../src/evidence/store.ts';
 import { createNucleusResolver } from '../../src/evidence/nucleus.ts';
 import { boundaryContexts } from '../../src/evidence/boundary.ts';
+import { mapDecodedWordsToSyllables } from '../../src/evidence/hubert.ts';
 import type { ConsensusLine, SongEvidence } from '../../src/types.ts';
 import { wavBytes } from '../helpers/wav.ts';
 
@@ -79,10 +80,14 @@ describe('nucleus resolver', () => {
     expect(moment.nucleus).toBeGreaterThan(0); // 'ow'
     expect(moment.first).toBeGreaterThan(0); // word-initial 'm'
     expect(moment.last).toBe(-1); // inner split: the last phone of this syllable is not known
+    const approx = en.resolver('super-dense', 0, 'su', 3);
+    expect(approx.nucleus).toBeGreaterThan(0);
     const ja = createNucleusResolver('ja');
     const ka = ja.resolver('kaze', 0, 'ka', 2);
     expect(ka.nucleus).toBeGreaterThan(0);
     expect(ka.first).toBeGreaterThan(0);
+    const moraicN = ja.resolver('minna', 1, 'n', 3);
+    expect(moraicN.nucleus).toBe(43); // ja/N, not ja/n (64)
     expect(en.silenceId).toBe(0);
   });
 });
@@ -165,5 +170,41 @@ describe('boundaryContexts (Japanese)', () => {
     });
     expect(lines[0]!.syllables.map((s) => s.phones)).toEqual([['w', 'a'], ['k', 'a'], ['r', 'e'], ['cl'], ['p', 'o'], ['i']]);
     expect(lines[0]!.syllables.map((s) => s.wordStart)).toEqual([true, false, false, true, false, false]);
+  });
+
+  test('doubled nn maps to moraic N followed by n', () => {
+    const lines = boundaryContexts({
+      language: 'ja',
+      lines: [{ index: 0, text: 'minna', words: [{ w: 'minna', syllables: ['mi', 'n', 'na'] }] }],
+    });
+    expect(lines[0]!.syllables.map((s) => s.phones)).toEqual([['m', 'i'], ['N'], ['n', 'a']]);
+  });
+});
+
+describe('mapDecodedWordsToSyllables (English)', () => {
+  test('places internal English syllable boundaries at HuBERT vowel onsets instead of uniform division', () => {
+    const mapped = mapDecodedWordsToSyllables(
+      [
+        {
+          text: 'never',
+          start: 1.0,
+          end: 2.0,
+          phonemes: [
+            { text: 'n', start: 1.0, end: 1.08 },
+            { text: 'eh', start: 1.08, end: 1.25 },
+            { text: 'v', start: 1.25, end: 1.32 },
+            { text: 'er', start: 1.32, end: 2.0 },
+          ],
+        },
+      ],
+      [{ w: 'never', syllables: ['ne', 'ver'] }],
+      0,
+      'en',
+      () => 1
+    );
+    expect(mapped[0]!.syl).toEqual([
+      [1.0, 1.32],
+      [1.32, 2.0],
+    ]);
   });
 });

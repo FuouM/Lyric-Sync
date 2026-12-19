@@ -4,7 +4,7 @@
 //
 // <songs>/<id>/
 //   project.json                       video project with only the song asset (assets.song.src = the mix)
-//   user_input/prompt.yaml             song and stem names, nearest_bpm, tempo_changes, first_downbeat_s
+//   user_input/prompt.yaml             song and stem names, nearest_bpm, grid (fixed = exact BPM), tempo_changes, first_downbeat_s
 //   user_input/<mix>, user_input/stems/<vocal>
 //   user_input/lyrics.txt              the lyrics as typed;  user_input/lyrics.sync.json  the parsed lyrics contract
 //   generated/timing.ai.json           beat grid (beatsync)
@@ -17,7 +17,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { checkTempoChanges, computeFeatures, type TempoChange } from "../../../beatsync/src/index.ts";
-import { beatsDocument, trackSongBeats } from "./beats.ts";
+import { songBeatsDocument } from "./beats.ts";
 import { inferenceDevice } from "./device.ts";
 import {
   emptyAnchors,
@@ -26,6 +26,7 @@ import {
   parseLyricsText,
   pronunciationKey,
   readLyricsFile,
+  scanLyricLines,
   Session,
   type AutoSplitNote,
   type Language,
@@ -38,8 +39,8 @@ import {
 } from "../../src/index.ts";
 import type { BeatsDocument, ConsensusLine } from "../../src/index.ts";
 import { isRecord, isStringArray } from "../../src/guards.ts";
-import { dictionaryG2P } from "../../src/lyrics/index.ts";
-import { findSongDir, readPromptManifest, readSongPrompt, SONG_ID_RE, songDir, songFolderPaths, songInputs, type SongsRoots } from "../../src/song-folder.ts";
+import { dictionaryG2P, japaneseLyricsToRomaji, type KanaConversion } from "../../src/lyrics/index.ts";
+import { findSongDir, readPromptManifest, readSongPrompt, SONG_ID_RE, songDir, songFolderPaths, songInputs, type GridMode, type SongsRoots } from "../../src/song-folder.ts";
 
 export interface WizardJob {
   project: string;
@@ -84,17 +85,9 @@ export function checkLyrics(text: string, language: Language, pronunciations: Pr
     syllablesCount = parsed.definition.lines.reduce((n, l) => n + l.words.reduce((m, w) => m + w.syllables.length, 0), 0);
     autoSplit = parsed.autoSplit;
   } catch {
-    const rawLines = text.split(/\r?\n/);
-    for (const raw of rawLines) {
-      const trimmed = raw.trim();
-      if (!trimmed || trimmed.startsWith("#") || /^\[.+\]$/.test(trimmed)) continue;
+    for (const l of scanLyricLines(text)) {
       linesCount++;
-      const norm = trimmed.replace(/(\S+)\s+\{([^}]+)\}/g, "$1{$2}");
-      const words = norm.match(/(?:[^\s{]|\{[^}]*\})+/g) ?? [];
-      for (const w of words) {
-        const clean = w.replace(/\{[^}]*\}/g, "");
-        syllablesCount += clean.split(language === "ja" ? /[|+]/ : "|").length;
-      }
+      for (const tok of l.tokens) syllablesCount += tok.word.split(language === "ja" ? /[|+]/ : "|").length;
     }
   }
 
@@ -110,6 +103,20 @@ export function checkLyrics(text: string, language: Language, pronunciations: Pr
 }
 
 /** Validates hand-added pronunciations: keys as pronunciationKey makes them, phones from the dictionary's inventory. */
+export type JapaneseConversionResult = ({ ok: true } & KanaConversion) | { ok: false; error: string };
+
+// "Convert from Japanese text": kanji/kana lines -> romaji the wizard can check (src/lyrics/kana.ts, Mecari's WebAssembly
+// build). Lines already in romaji, comments, [Sections] and @pronunciations are kept as they are.
+export async function convertJapanese(text: string): Promise<JapaneseConversionResult> {
+  try {
+    return { ok: true, ...(await japaneseLyricsToRomaji(text)) };
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    const missing = /Model file is missing|ENOENT|Cannot find module/i.test(msg);
+    return { ok: false, error: missing ? `The Japanese reader (Mecari) isn't downloaded yet: run "bun run fetch-models" at the repository root, then try again.` : msg };
+  }
+}
+
 export function parsePronunciations(raw: unknown, language: Language): Pronunciations {
   if (!isRecord(raw)) throw new Error("Pronunciations must be an object of word -> phones.");
   const inventory = dictionaryG2P(language).phoneSet();
@@ -130,6 +137,8 @@ export interface CreateInput {
   /** Tempo changes after the start of the song, increasing in time. */
   tempoChanges: TempoChange[];
   firstDownbeat: number | null;
+  /** "fixed": exact BPM, beats at first downbeat + k * 60 / bpm without the beat tracker (tempo changes are kept but ignored). */
+  grid: GridMode;
   lyrics: string;
   pronunciations: Pronunciations;
   mix: File;
@@ -179,6 +188,7 @@ export async function createSong(songsRoot: string, input: CreateInput): Promise
     `song_name: ${yamlString(input.id)}`,
     "timing_mode: ai",
     `nearest_bpm: ${input.bpm}`,
+    ...(input.grid === "fixed" ? ["grid: fixed"] : []),
     ...(input.firstDownbeat === null ? [] : [`first_downbeat_s: ${input.firstDownbeat}`]),
     ...(input.tempoChanges.length === 0 ? [] : ["tempo_changes:", ...input.tempoChanges.flatMap((c) => [`  - at: ${c.at}`, `    bpm: ${c.bpm}`])]),
     "files:",
@@ -244,9 +254,12 @@ async function build(roots: SongsRoots, id: string, say: (m: string) => void): P
   else {
     const prompt = readPromptManifest(roots, id);
     if (prompt.nearestBpm === null) throw new Error("prompt.yaml has no nearest_bpm.");
-    const changes = prompt.tempoChanges.map((c) => `${c.bpm} BPM from ${c.at} s`);
-    say(`Tracking beats on ${path.basename(prompt.songPath)} (tempo prior ${[`${prompt.nearestBpm} BPM`, ...changes].join(", then ")})…`);
-    const doc = beatsDocument(await trackSongBeats(dir, prompt));
+    if (prompt.grid === "fixed") say(`Exact grid on ${path.basename(prompt.songPath)}: ${prompt.nearestBpm} BPM, bar 1 at ${prompt.firstDownbeat ?? 0} s (no beat tracking)…`);
+    else {
+      const changes = prompt.tempoChanges.map((c) => `${c.bpm} BPM from ${c.at} s`);
+      say(`Tracking beats on ${path.basename(prompt.songPath)} (tempo prior ${[`${prompt.nearestBpm} BPM`, ...changes].join(", then ")})…`);
+    }
+    const doc = await songBeatsDocument(dir, prompt);
     writeJson(beatsFile, doc);
     say(`  ${doc.beats.length} beats, ${doc.downbeats.length} bars, ${doc.bpm} BPM.`);
   }
@@ -257,7 +270,8 @@ async function build(roots: SongsRoots, id: string, say: (m: string) => void): P
     const prompt = readSongPrompt(dir);
     say(`Computing audio features (envelopes at 100 fps) from ${path.basename(prompt.mixPath)} and the stems…`);
     // Compact JSON: each envelope has 100 values per second of audio.
-    fs.writeFileSync(featuresFile, JSON.stringify(await computeFeatures(prompt.mixPath, prompt.stems)), "utf8");
+    const { vocal, drums, bass, other } = prompt.stems;
+    fs.writeFileSync(featuresFile, JSON.stringify(await computeFeatures(prompt.mixPath, { vocal, drums, bass, other })), "utf8");
     say("  Wrote generated/features.json.");
   }
 
