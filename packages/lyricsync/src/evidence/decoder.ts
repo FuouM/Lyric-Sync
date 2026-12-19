@@ -64,30 +64,33 @@ export class AlignmentDecoder {
     }
     phMask[0] = 0.0;
 
+    const activeSet = new Set<number>([0]);
+    for (let i = 0; i < S; i++) activeSet.add(phSeqId[i]!);
+    const activeVocab = Int32Array.from(activeSet);
+
     // Log-softmax of adjusted frame logits, kept only for the phones of the sequence: probLog[t * S + s] (time-major, so the
     // Viterbi recursion below reads and writes contiguous memory).
     const probLog = new Float32Array(S * T);
     for (let t = 0; t < T; t++) {
       let maxVal = -Infinity;
-      for (let v = 0; v < vocabSize; v++) {
+      for (let i = 0; i < activeVocab.length; i++) {
+        const v = activeVocab[i]!;
         const raw = phFrameLogits[v * stride + t] ?? -1e9;
-        const adj = raw - (phMask[v] ?? 0);
-        if (adj > maxVal) maxVal = adj;
+        if (raw > maxVal) maxVal = raw;
       }
 
       let sumExp = 0.0;
-      for (let v = 0; v < vocabSize; v++) {
+      for (let i = 0; i < activeVocab.length; i++) {
+        const v = activeVocab[i]!;
         const raw = phFrameLogits[v * stride + t] ?? -1e9;
-        const adj = raw - (phMask[v] ?? 0);
-        sumExp += Math.exp(adj - maxVal);
+        sumExp += Math.exp(raw - maxVal);
       }
 
       const logSum = maxVal + Math.log(sumExp);
       for (let s = 0; s < S; s++) {
         const v = phSeqId[s]!;
         const raw = phFrameLogits[v * stride + t] ?? -1e9;
-        const adj = raw - (phMask[v] ?? 0);
-        probLog[t * S + s] = adj - logSum;
+        probLog[t * S + s] = raw - logSum;
       }
     }
 

@@ -12,8 +12,10 @@
 //    m0 with L[m] >= L[m0] + min(3, F[p] / 2) dB. Onset time = m * hop / sr (the start of the last hop of frame m).
 // 6. Minimum gap: onsets are taken in time order. An onset closer than minGapSeconds to the last kept onset replaces it
 //    only when its rise F is larger.
-// 7. Strength = sqrt(max energy in [m, m + 2 * lag]) - sqrt(energy[m0]), divided by the largest strength of the stem,
-//    rounded to 3 decimals. Times are rounded to 3 decimals. A silent stem gives no onsets.
+// 7. Strength = sqrt(max energy in the strengthSeconds after the onset frame m): the hit's own level, not its rise over
+//    the tail of the hit before it (a hat over a ringing hat is as loud as it sounds), and over a window long enough to
+//    reach the peak of a hit with a slow attack. Divided by the largest strength of the stem, rounded to 3 decimals.
+//    Times are rounded to 3 decimals. A silent stem gives no onsets.
 
 import type { DrumOnsetKey } from './types.ts';
 
@@ -34,6 +36,8 @@ export interface OnsetOptions {
   floorDb: number;
   /** A peak frame must be at least this level in dB relative to the stem's maximum energy. */
   gateDb: number;
+  /** The strength is the peak level in this many seconds after the onset. */
+  strengthSeconds: number;
 }
 
 const BASE: Omit<OnsetOptions, 'minGapSeconds' | 'highpassHz' | 'windowSeconds'> = {
@@ -42,6 +46,7 @@ const BASE: Omit<OnsetOptions, 'minGapSeconds' | 'highpassHz' | 'windowSeconds'>
   medianSeconds: 0.25,
   floorDb: -60,
   gateDb: -30,
+  strengthSeconds: 0.03,
 };
 
 /** Default detector settings per drum stem. */
@@ -131,8 +136,9 @@ export function detectOnsets(samples: Float32Array, sampleRate: number, options:
     let m = m0 + 1;
     while (m < p && level[m]! < target) m++;
     let peakEnergy = 0;
-    for (let q = m; q <= Math.min(frames - 1, m + 2 * lag); q++) if (energy[q]! > peakEnergy) peakEnergy = energy[q]!;
-    const onset = { sample: m * hop, rise: r, strength: Math.max(0, Math.sqrt(peakEnergy) - Math.sqrt(energy[m0]!)) };
+    const strengthEnd = Math.min(frames - 1, m + Math.round((options.strengthSeconds * sampleRate) / hop));
+    for (let q = m; q <= strengthEnd; q++) if (energy[q]! > peakEnergy) peakEnergy = energy[q]!;
+    const onset = { sample: m * hop, rise: r, strength: Math.sqrt(peakEnergy) };
 
     const last = kept[kept.length - 1];
     if (last && onset.sample - last.sample < minGap) {

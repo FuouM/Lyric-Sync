@@ -100,13 +100,13 @@ export type StemEnvelopeKey = 'vocal' | 'drums' | 'bass' | 'other';
 /** Onset keys of the features.json contract. */
 export type OnsetKey = 'kick' | 'snare' | 'hat' | 'vocal';
 
-/** Stem files per stem envelope. Each envelope is the sum of the RMS envelopes of its files. A key without files is not in the output. */
-export type FeatureStems = Partial<Record<StemEnvelopeKey, string[]>>;
+/** Stem files per stem envelope (standard keys plus any custom stem name). Each envelope is the sum of the RMS envelopes of its files. */
+export type FeatureStems = Partial<Record<string, string[]>>;
 
 /** Onset keys that beatsync detects from isolated drum stems. */
 export type DrumOnsetKey = 'kick' | 'snare' | 'hat';
-/** Drum stem files per onset key. The files of one key are added sample by sample before detection. */
-export type OnsetStems = Partial<Record<DrumOnsetKey, string[]>>;
+/** Stem files per onset key (standard drum keys plus any custom onset name). The files of one key are added sample by sample before detection. */
+export type OnsetStems = Partial<Record<string, string[]>>;
 
 /**
  * The features.json v1 contract: envelopes at `fps` frames per second, each peak-normalized to 0..1 (max 1, or all 0 for silence).
@@ -115,6 +115,6 @@ export type OnsetStems = Partial<Record<DrumOnsetKey, string[]>>;
 export interface FeaturesDocument {
   v: 1;
   fps: number;
-  envelopes: Record<MixEnvelopeKey, number[]> & Partial<Record<StemEnvelopeKey, number[]>>;
-  onsets: Partial<Record<OnsetKey, Array<[number, number]>>>;
+  envelopes: Record<MixEnvelopeKey, number[]> & Partial<Record<string, number[]>>;
+  onsets: Partial<Record<string, Array<[number, number]>>>;
 }

@@ -59,6 +59,14 @@ describe('dictionary G2P (strict)', () => {
     expect(r.phSeq).toEqual(['SP', 'en/z', 'en/ae', 'en/k', 'SP']);
     expect(r.phIdxToWordIdx).toEqual([-1, 0, 0, 0, -1]);
   });
+
+  test('Japanese preserves moraic N case and decomposes doubled nn as N + n', () => {
+    const ja = dictionaryG2P('ja');
+    expect(ja.phonesForWord('minna')).toEqual(['m', 'i', 'N', 'n', 'a']);
+    expect(ja.phonesForWord('konnichiwa')).toEqual(['k', 'o', 'N', 'n', 'i', 'ch', 'i', 'w', 'a']);
+    const g = ja.g2pWords([{ w: 'konnichiwa' }]);
+    expect(g.phSeq).toEqual(['SP', 'ja/k', 'ja/o', 'ja/N', 'ja/n', 'ja/i', 'ja/ch', 'ja/i', 'ja/w', 'ja/a', 'SP']);
+  });
 });
 
 describe('parseLyricsText', () => {

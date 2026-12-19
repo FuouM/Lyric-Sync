@@ -33,7 +33,7 @@ export function pronounceAs(input: string, language: Language): string[] {
   const asWords = tokens.map((t) => g2p.phonesForWord(t));
   if (asWords.every((p) => p !== null)) return asWords.flatMap((p) => p ?? []);
   const inventory = g2p.phoneSet();
-  const phones = tokens.map((t) => t.toLowerCase());
+  const phones = tokens.map((t) => (language === 'ja' && t === 'N' ? 'N' : t.toLowerCase()));
   if (phones.every((p) => inventory.has(p))) return phones;
   const bad = tokens.filter((t, i) => asWords[i] === null && !inventory.has(t.toLowerCase()));
   throw new Error(`Neither dictionary words nor phones: ${bad.map((b) => `"${b}"`).join(', ')}.`);

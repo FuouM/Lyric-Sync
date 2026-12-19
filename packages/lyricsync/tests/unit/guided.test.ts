@@ -86,4 +86,30 @@ describe('solveGuided', () => {
     expect(t0.at(-1)!).toBeLessThanOrEqual(2.0);
     for (let i = 1; i < t0.length; i++) expect(t0[i]!).toBeGreaterThan(t0[i - 1]!);
   });
+
+  test('picks a better-scoring fullCombined line over a misplaced fullBase line via the boundary model', () => {
+    const m = model([]);
+    const base = evidence({ boundary: m });
+    const badLine0 = structuredClone(base.fullBase[0]!);
+    // Shift line 0 far off the boundary model peaks
+    badLine0.start = 0.1;
+    badLine0.end = 0.5;
+    badLine0.words.forEach((w, wi) => {
+      const sylCount = w.syl?.length ?? 1;
+      w.start = 0.1 + wi * 0.1;
+      w.end = w.start + 0.1;
+      w.syl = Array.from({ length: sylCount }, (_, si) => [
+        w.start + (si * 0.1) / sylCount,
+        w.start + ((si + 1) * 0.1) / sylCount,
+      ]);
+    });
+    const out = solveGuided({
+      evidence: { ...base, fullBase: [badLine0, base.fullBase[1]!], fullCombined: base.fullBase },
+      anchors: none,
+      sliced: {},
+      guide: boundaryGuide(m),
+    });
+    expect(times(out.lines, 0)[0]).toBeCloseTo(1.0, 2);
+    expect(times(out.lines, 0).at(-1)).toBeCloseTo(3.0, 2);
+  });
 });

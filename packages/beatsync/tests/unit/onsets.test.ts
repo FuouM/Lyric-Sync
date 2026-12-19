@@ -78,7 +78,7 @@ describe('detectOnsets', () => {
     for (let i = 1; i < onsets.length; i++) expect(onsets[i]![0] - onsets[i - 1]![0]).toBeGreaterThanOrEqual(ONSET_DEFAULTS.kick.minGapSeconds);
   });
 
-  test('strength is the rise normalized to the loudest hit of the stem', () => {
+  test('strength is the level of the hit normalized to the loudest hit of the stem', () => {
     const x = signal(1.2);
     addHit(x, 0.2, 55, 0.05, 0.8);
     addHit(x, 0.7, 55, 0.05, 0.4);
@@ -87,6 +87,16 @@ describe('detectOnsets', () => {
     expect(onsets[0]![1]).toBe(1);
     expect(Math.abs(onsets[1]![1] - 0.5)).toBeLessThanOrEqual(0.05);
     expect(onsets.every(([, s]) => s >= 0 && s <= 1)).toBe(true);
+  });
+
+  test('a hat over the ringing tail of the hat before it keeps its own level', () => {
+    // two equal hits 120 ms apart: the first rings long, so the second starts over its tail
+    const x = signal(1.2);
+    addHit(x, 0.3, 0, 0.12, 0.4, 3);
+    addHit(x, 0.42, 0, 0.01, 0.4, 4);
+    const onsets = detectOnsets(x, SR, ONSET_DEFAULTS.hat);
+    expect(onsets.length).toBe(2);
+    expect(onsets[1]![1]).toBeGreaterThanOrEqual(0.75);
   });
 
   test('silence and too-short input give no onsets', () => {

@@ -151,8 +151,7 @@ export async function computeFeatures(mixPath: string, stems: FeatureStems = {},
     mid: peakNormalize(bands.mid),
     high: peakNormalize(bands.high),
   };
-  for (const key of STEM_KEYS) {
-    const files = stems[key];
+  for (const [key, files] of Object.entries(stems)) {
     if (!files || files.length === 0) continue;
     const sum = new Float64Array(frames);
     for (const file of files) {
@@ -162,11 +161,11 @@ export async function computeFeatures(mixPath: string, stems: FeatureStems = {},
     envelopes[key] = peakNormalize(sum);
   }
   const onsets: FeaturesDocument['onsets'] = {};
-  for (const key of DRUM_ONSET_KEYS) {
-    const files = onsetStems[key];
+  for (const [key, files] of Object.entries(onsetStems)) {
     if (!files || files.length === 0) continue;
     const audio = await loadSummedMono(files);
-    onsets[key] = detectOnsets(audio.samples, audio.sampleRate, ONSET_DEFAULTS[key]);
+    const opts = (ONSET_DEFAULTS as Record<string, typeof ONSET_DEFAULTS.snare>)[key] ?? ONSET_DEFAULTS.snare;
+    onsets[key] = detectOnsets(audio.samples, audio.sampleRate, opts);
   }
   return { v: 1, fps: FEATURES_FPS, envelopes, onsets };
 }
