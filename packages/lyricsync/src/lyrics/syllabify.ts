@@ -169,7 +169,7 @@ export function resolveSyllables(word: Pick<LyricWord, 'w' | 'phones'>, explicit
   if (explicit) {
     if (language === 'ja') {
       // The automatic split is the reference: syllables equal to it are valid even where a lone consonant is ambiguous
-      // (a doubled consonant is a closure mora, so "ko|n|ni|chi|wa" for "konnichiwa" has a closure where "n" alone says ん).
+      // (a doubled consonant other than n is a closure mora, so "ga|k|ko|o" for "gakkoo" is valid although "k" alone is no mora).
       const auto = word.phones ? null : g2p.splitMoraeStrict(splitWordPunctuation(word.w).core);
       const isAutoSplit = auto !== null && auto.length === explicit.length && auto.every((m, i) => m.text === splitWordPunctuation(explicit[i]!).core.toLowerCase());
       if (!isAutoSplit) {
