@@ -270,7 +270,8 @@ async function build(roots: SongsRoots, id: string, say: (m: string) => void): P
     const prompt = readSongPrompt(dir);
     say(`Computing audio features (envelopes at 100 fps) from ${path.basename(prompt.mixPath)} and the stems…`);
     // Compact JSON: each envelope has 100 values per second of audio.
-    fs.writeFileSync(featuresFile, JSON.stringify(await computeFeatures(prompt.mixPath, prompt.stems)), "utf8");
+    const { vocal, drums, bass, other } = prompt.stems;
+    fs.writeFileSync(featuresFile, JSON.stringify(await computeFeatures(prompt.mixPath, { vocal, drums, bass, other })), "utf8");
     say("  Wrote generated/features.json.");
   }
 
