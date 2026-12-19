@@ -132,7 +132,7 @@ describe.skipIf(!haveMecari)('Mecari (WebAssembly)', () => {
   test('closures and ん keep their own morae and phones', async () => {
     const s = await syllables('学校で、こんにちは');
     expect(s.syllables).toEqual(['ga', 'k', 'ko', 'o', 'de', 'ko', 'n', 'ni', 'chi', 'wa']);
-    expect(s.phones.join(' ')).toBe('g a cl k o o d e k o n n i ch i w a');
+    expect(s.phones.join(' ')).toBe('g a cl k o o d e k o N n i ch i w a');
   }, 60_000);
 
   test('numbers are read out', async () => {
