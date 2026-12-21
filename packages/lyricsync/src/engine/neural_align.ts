@@ -481,6 +481,7 @@ export function rescueLinesWithNeuralAlign(
   const anchoredMargin = options.anchoredScoreMargin ?? 1.0;
   const noteStarts = [...(ev.rmvpeNotes ?? []), ...(ev.harmoNotes ?? [])].map((n) => n.start).sort((a, b) => a - b);
   const totalSec = Math.floor(boundary.frames.length / (boundary.dim + 1)) / boundary.fps;
+  const pinByLine = new Map<number, LinePins>(linePins.map((p) => [p.lineIndex, p]));
   const out = structuredClone(lines);
   let rescued = 0;
 
@@ -517,8 +518,8 @@ export function rescueLinesWithNeuralAlign(
       if (!collapsed && sOld >= 2.5) continue;
       const prevEnd = li > 0 ? out[li - 1]!.end : 0;
       const nextStart = li + 1 < out.length ? out[li + 1]!.start : totalSec;
-      const prevLp = linePins.find((p) => p.lineIndex === li - 1);
-      const nextLp = linePins.find((p) => p.lineIndex === li + 1);
+      const prevLp = pinByLine.get(li - 1);
+      const nextLp = pinByLine.get(li + 1);
       const prevPinEnd = prevLp ? prevLp.pins[prevLp.syllableCount] : undefined;
       const nextPinStart = nextLp ? nextLp.pins[0] : undefined;
       // Don't re-anchor a line that prepareSolve already clamped tightly against a neighbouring pin.

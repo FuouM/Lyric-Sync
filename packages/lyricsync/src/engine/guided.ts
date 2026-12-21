@@ -110,8 +110,6 @@ export const GUIDED_DESIGN = {
   /** Votes per source: what one source's agreement with a candidate is worth. */
   rmvpeVote: 1,
   harmoVote: 1,
-  /** Swift-F0 note starts do not vote: with the boundary model they cost accuracy (scripts/gtsinger/ablate_guided.ts). */
-  swiftVote: 0,
   edgeVote: 3,
   /** The second (combined-model) phoneme-boundary edge set votes too: edge1Vote on lines whose first and last boundary are pinned (anchors
    *  fix the line's extent), edge1FreeVote on the others (where it costs accuracy). */
@@ -151,22 +149,14 @@ export const GUIDED_DESIGN = {
   durationWeight: 1.5,
   /** Score lost per sixteenth note that a syllable's duration is off a whole number of sixteenths. */
   phaseWeight: 1.6,
-  /** Scale of the 16th-phase duration penalty for syllables inside a multi-syllable word relative to whole words. */
-  innerPhaseScale: 0.5,
   /** A pitch-note start inside a syllable (further than this from both its edges) is a note the syllable does not explain: score lost per start, capped. */
   insideMarginSec: 0.03,
   insideWeight: 1,
   insideCap: 3,
-  /** The aligner's phone posteriors: a syllable gains nucleusWeight times the mean posterior of its own vowel inside it, and loses silenceWeight times that of silence. */
+  /** The aligner's phone posteriors: a syllable gains nucleusWeight times the mean posterior of its own vowel inside it. */
   nucleusWeight: 12,
-  silenceWeight: 0,
-  /** Audio onset voter (see simple.ts). 0 = off. */
-  audioVote: 0,
-  audioRiseDb: 5,
-  audioLagSec: 0.011,
-  /** Decoding: each line takes the path with the least expected absolute error under the chain's posterior, its scores divided by this
-   *  temperature (see docs/guided.md); 0 = the single best path (Viterbi). */
-  mbrTemp: 0.25,
+  /** Decoding: 0 = the single best path (Viterbi, fastest and most accurate across the 9-song benchmark); > 0 = minimum-expected-error path at that temperature. */
+  mbrTemp: 0,
 } as const;
 
 /** The constants of one solve: GUIDED_DESIGN with any overrides (research sweeps). */
@@ -175,8 +165,8 @@ export type GuidedDesign = Record<keyof typeof GUIDED_DESIGN, number>;
 /** Language-specific overrides derived from the 9-song ablation study (EN uses combined-model edges in free mode; JA trusts the boundary model
  *  more than generic HuBERT edge/HarmoF0 voters). */
 export const GUIDED_DESIGN_BY_LANG: Record<'en' | 'ja', Partial<GuidedDesign>> = {
-  en: { edge1FreeVote: 2, audioVote: 0 },
-  ja: { harmoVote: 0, edgeVote: 1.5, edge1Vote: 0, audioVote: 0 },
+  en: { edge1FreeVote: 2 },
+  ja: { harmoVote: 0, edgeVote: 1.5, edge1Vote: 0 },
 };
 
 const GUIDE_SCALE_BY_LANG: Record<'en' | 'ja', number> = {
@@ -199,7 +189,6 @@ interface LineEvents {
   edges: number[];
   edges1: number[];
   eighths: number[];
-  audio: number[];
   raws: Array<number[] | null>;
 }
 
@@ -228,34 +217,7 @@ function eighthGrid(e: EvidenceEvents, D: GuidedDesign): number[] {
   return grid.map((g) => g + lag);
 }
 
-function audioOnsets(audio: Float32Array, sampleRate: number, D: GuidedDesign): number[] {
-  const hop = Math.round(sampleRate * 0.01);
-  const win = Math.round(sampleRate * 0.025);
-  const n = Math.floor((audio.length - win) / hop);
-  if (n <= 6) return [];
-  const totalLen = n * hop + win;
-  const pref = new Float64Array(totalLen + 1);
-  for (let i = 1; i < totalLen; i++) {
-    const v = audio[i]! - 0.97 * audio[i - 1]!;
-    pref[i + 1] = pref[i]! + v * v;
-  }
-  const db = new Float64Array(n);
-  const invWin = 1 / win;
-  for (let f = 0; f < n; f++) {
-    const base = f * hop;
-    const e = pref[base + win]! - pref[base + 1]!;
-    db[f] = 10 * Math.log10(e * invWin + 1e-9);
-  }
-  const rise = (f: number): number => (db[f]! + db[f + 1]! + db[f + 2]!) / 3 - (db[f - 1]! + db[f - 2]! + db[f - 3]!) / 3;
-  const out: number[] = [];
-  for (let f = 3; f < n - 3; f++) {
-    const r = rise(f);
-    if (r >= D.audioRiseDb && r >= rise(f - 1) && r > rise(f + 1)) out.push(f * 0.01 + 0.0125 + D.audioLagSec);
-  }
-  return out;
-}
-
-function lineEvents(sk: LineSkeleton, eighths: number[], audio: number[], D: GuidedDesign): LineEvents {
+function lineEvents(sk: LineSkeleton, eighths: number[], D: GuidedDesign): LineEvents {
   const e = sk.ev.events;
   return {
     rmvpe: shifted(e.rmvpeStarts, D.rmvpeLagSec),
@@ -263,7 +225,6 @@ function lineEvents(sk: LineSkeleton, eighths: number[], audio: number[], D: Gui
     edges: e.edgePeaks[0]!.t.filter((_, i) => e.edgePeaks[0]!.p[i]! >= D.edgeMinProb),
     edges1: e.edgePeaks[1] ? e.edgePeaks[1].t.filter((_, i) => e.edgePeaks[1]!.p[i]! >= D.edgeMinProb) : [],
     eighths,
-    audio,
     raws: sk.ev.rawBoundarySets(sk.lineIdx, sk.cands.length - 1),
   };
 }
@@ -283,7 +244,7 @@ function unaryRows(sk: LineSkeleton, le: LineEvents, pins: Array<number | undefi
   const { prior, s16 } = sk;
   const e = sk.ev.events;
   const m = sk.cands.length - 1;
-  const { rmvpe, harmo, edges, edges1, eighths, audio, raws } = le;
+  const { rmvpe, harmo, edges, edges1, eighths, raws } = le;
   const near = (events: number[], c: number): number => (hasWithin(events, c, D.voteWindowSec) ? 1 : 0);
   const pinnedLine = pins[0] !== undefined && pins[m] !== undefined;
   return sk.cands.map((cands, j) => {
@@ -291,9 +252,8 @@ function unaryRows(sk: LineSkeleton, le: LineEvents, pins: Array<number | undefi
     const outer = j === 0 || j === m;
     const row = Float64Array.from(cands, (c) => {
       let votes =
-        D.rmvpeVote * near(rmvpe, c) + D.harmoVote * near(harmo, c) + D.swiftVote * near(e.swiftStarts, c) + D.edgeVote * near(edges, c) +
+        D.rmvpeVote * near(rmvpe, c) + D.harmoVote * near(harmo, c) + D.edgeVote * near(edges, c) +
         (pinnedLine ? D.edge1Vote : D.edge1FreeVote) * near(edges1, c) + D.beatVote * near(e.beats, c) + D.eighthVote * (hasWithin(eighths, c, D.eighthWindowSec) ? 1 : 0);
-      if (D.audioVote > 0 && near(audio, c) === 1 && near(rmvpe, c) === 0 && near(harmo, c) === 0 && (hasWithin(rmvpe, c + 0.065, 0.045) || hasWithin(harmo, c + 0.065, 0.045))) votes += D.audioVote;
       for (const rb of raws) if (rb !== null && Math.abs(rb[j]! - c) <= D.voteWindowSec) votes += D.alignerVote;
       if (outer) return D.lineEdgeVoteScale * votes - sixteenths(c);
       return votes - D.priorWeight * Math.min(sixteenths(c), D.priorCapSixteenths);
@@ -340,16 +300,12 @@ function pruneCandidates(sk: LineSkeleton, u: Float64Array[], pins: Array<number
 function pairTables(sk: LineSkeleton, le: LineEvents, D: GuidedDesign): Float64Array[] {
   const meanDur = Math.max(sk.meanDur, 1e-3);
   const minSyl = Math.min(D.minSylSec, Math.max(0.035, 0.45 * meanDur));
-  const useInlineNuc = D.silenceWeight === 0;
   const tables: Float64Array[] = [];
   for (let j = 1; j < sk.cands.length; j++) {
     const A = sk.cands[j - 1]!;
     const B = sk.cands[j]!;
-    const isWord = sk.kinds[j - 1] !== 'in' && sk.kinds[j] !== 'in';
-    const phaseScale = isWord ? 1 : D.innerPhaseScale;
     const invS16 = 1 / sk.s16[j]!;
-    const nucleus = sk.sylRefs[j - 1]!.nucleus;
-    const nucPref = useInlineNuc ? sk.ev.nucleusPrefix(nucleus) : null;
+    const nucPref = sk.ev.nucleusPrefix(sk.sylRefs[j - 1]!.nucleus);
     const table = new Float64Array(A.length * B.length).fill(-Infinity);
     if (A.length === 1 && B.length === 1) {
       const dur = B[0]! - A[0]!;
@@ -387,20 +343,13 @@ function pairTables(sk: LineSkeleton, le: LineEvents, D: GuidedDesign): Float64A
         const hi = b - D.insideMarginSec;
         const inside = hi > lo ? Math.min(D.insideCap, rmvpeHi[k]! - rLo + harmoHi[k]! - hLo) : 0;
         const sixteenths = dur * invS16;
-        const phasePenalty = phaseScale * Math.abs(sixteenths - Math.round(sixteenths));
-        let phoneScore: number;
-        if (useInlineNuc) {
-          if (nucPref !== null) {
-            const margin = dur > 0.12 ? 0.03 : 0;
-            const fa = Math.max(0, Math.min(nucPref.frames, Math.round((a + margin) * 100)));
-            const fb = Math.max(0, Math.min(nucPref.frames, Math.round((b - margin) * 100)));
-            phoneScore = fb > fa ? D.nucleusWeight * ((nucPref.prefix[fb]! - nucPref.prefix[fa]!) / (fb - fa)) : 0;
-          } else {
-            phoneScore = 0;
-          }
-        } else {
-          const phones = sk.ev.segmentPhones(nucleus, a, b);
-          phoneScore = D.nucleusWeight * phones.nucleus - D.silenceWeight * phones.silence;
+        const phasePenalty = Math.abs(sixteenths - Math.round(sixteenths));
+        let phoneScore = 0;
+        if (nucPref !== null) {
+          const margin = dur > 0.12 ? 0.03 : 0;
+          const fa = Math.max(0, Math.min(nucPref.frames, Math.round((a + margin) * 100)));
+          const fb = Math.max(0, Math.min(nucPref.frames, Math.round((b - margin) * 100)));
+          if (fb > fa) phoneScore = D.nucleusWeight * ((nucPref.prefix[fb]! - nucPref.prefix[fa]!) / (fb - fa));
         }
         table[qOff + k] =
           -D.durationWeight * Math.abs(Math.log(dur / meanDur)) - D.phaseWeight * phasePenalty - D.insideWeight * inside + phoneScore;
@@ -565,7 +514,6 @@ export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: Bounda
       })
     : { lines: rawConsensus };
   const eighths = eighthGrid(ev.events, D);
-  const audio = D.audioVote > 0 ? audioOnsets(input.evidence.audio, input.evidence.sampleRate, D) : [];
   const order = linePins.map((_, i) => i).sort((a, b) => linePins[a]!.lineIndex - linePins[b]!.lineIndex);
   const pinnedEnd = new Map(linePins.flatMap((lp) => (lp.pins[lp.syllableCount] === undefined ? [] : [[lp.lineIndex, lp.pins[lp.syllableCount]!] as const])));
 
@@ -586,7 +534,7 @@ export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: Bounda
         // After the previous line's last syllable start, and after its end when the user pinned that end.
         keepAfter(skeleton, lp.pins, Math.max(prevSyl[prevSyl.length - 1]![0] + D.minSylSec, pinnedEnd.get(lp.lineIndex - 1) ?? -Infinity), D);
       }
-      const le = lineEvents(skeleton, eighths, audio, D);
+      const le = lineEvents(skeleton, eighths, D);
       const u = unaryRows(skeleton, le, lp.pins, input.guide, D, guideScale);
       pruneCandidates(skeleton, u, lp.pins, D, 64);
       const pair = pairTables(skeleton, le, D);
