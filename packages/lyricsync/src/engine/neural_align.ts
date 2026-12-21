@@ -27,10 +27,10 @@ export interface NeuralAlignOptions {
   nucleusWeight?: number;
   /** Weight of mild log-duration regularity per syllable (default 1.2). */
   durationWeight?: number;
-  /** Weight of unvoiced fraction penalty per syllable (default 1.0). */
-  unvoicedWeight?: number;
   /** Hard minimum syllable duration in seconds (default 0.04). */
   minSylSec?: number;
+  /** Optional pre-sorted pitch-note start times (avoids re-sorting per line). */
+  noteStarts?: number[];
 }
 
 export interface NeuralAlignEvidence {
@@ -42,7 +42,7 @@ export interface NeuralAlignEvidence {
 }
 
 /** Extracts boundary times [t_0, ..., t_m] of a line. */
-function getBoundaryTimes(line: ConsensusLine): number[] {
+export function getBoundaryTimes(line: ConsensusLine): number[] {
   const t: number[] = [];
   for (const w of line.words) {
     for (const s of w.syl ?? [[w.start, w.end]]) t.push(s[0]);
@@ -206,7 +206,6 @@ export function neuralAlignSpan(
   const bW = options.boundaryWeight ?? 1.0;
   const nW = options.nucleusWeight ?? 4.0;
   const dW = options.durationWeight ?? 1.2;
-  const uW = options.unvoicedWeight ?? 1.0;
   const minSylSec = options.minSylSec ?? 0.04;
 
   const { fps, dim, frames } = boundary;
@@ -290,17 +289,8 @@ export function neuralAlignSpan(
   }
   if (nucPrefs.length !== m) return null;
 
-  let unvPref: Float32Array | null = null;
-  if (ev.f0Hz && ev.f0Hz.length > 0 && uW > 0) {
-    unvPref = new Float32Array(F + 1);
-    for (let i = 0; i < F; i++) {
-      const gf = Math.min(ev.f0Hz.length - 1, fStart + i * step);
-      unvPref[i + 1] = unvPref[i]! + (ev.f0Hz[gf]! > 40 ? 0 : 1);
-    }
-  }
-
   // O(1) prefix sum of pitch-note starts on the coarse grid (penalizes unexplained note attacks inside non-final syllables).
-  const noteStarts = [...(ev.rmvpeNotes ?? []), ...(ev.harmoNotes ?? [])].map((n) => n.start).sort((a, b) => a - b);
+  const noteStarts = options.noteStarts ?? [...(ev.rmvpeNotes ?? []), ...(ev.harmoNotes ?? [])].map((n) => n.start).sort((a, b) => a - b);
   let notePref: Int32Array | null = null;
   if (noteStarts.length > 0) {
     notePref = new Int32Array(F + 1);
@@ -359,7 +349,6 @@ export function neuralAlignSpan(
         if (dur <= 0) continue;
         let segScore = 0;
         if (pref !== null) segScore += nW * ((pref[i]! - pref[p]!) / dur);
-        if (unvPref !== null) segScore -= uW * ((unvPref[i]! - unvPref[p]!) / dur);
         if (notePref !== null && !isLast && dur > 2 * marginSteps) {
           const inside = notePref[i - marginSteps]! - notePref[p + marginSteps]!;
           if (inside > 0) segScore -= 0.5 * Math.min(3, inside);
@@ -504,6 +493,7 @@ export function rescueLinesWithNeuralAlign(
         pinStart: true,
         pinEnd: true,
         pins: lp.pins,
+        noteStarts,
       });
       if (!cand) continue;
       const sNew = scoreLineAlignment(cand, li, boundary, ev, noteStarts);
@@ -533,6 +523,7 @@ export function rescueLinesWithNeuralAlign(
       const cand = neuralAlignSpan(boundary, ev, line, li, lo, hi, {
         pinStart: false,
         pinEnd: false,
+        noteStarts,
       });
       if (!cand) continue;
       const baseScore = Number.isFinite(sOld) ? sOld : scoreLineAlignment(line, li, boundary, ev, noteStarts);

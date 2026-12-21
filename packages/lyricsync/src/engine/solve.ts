@@ -21,7 +21,7 @@ import {
 } from './boundary_dp.ts';
 import { refineAlignment, type ConsensusLine } from './consensus.ts';
 import { extractAndValidatePins, pinLineBoundaries, type LinePins } from './pins.ts';
-import { isLineCollapsed, scoreLineAlignment } from './neural_align.ts';
+import { getBoundaryTimes as boundaryTimes, isLineCollapsed, scoreLineAlignment } from './neural_align.ts';
 
 const DEFAULT_LEGATO_GAP_SEC = 0.12;
 const MIN_RESPACED_SYL_SEC = 0.02;
@@ -54,14 +54,6 @@ export function boundaryEvidenceInputs(evidence: SongEvidence, rawSets: Array<Ar
     audio: evidence.audio,
     sampleRate: evidence.sampleRate,
   };
-}
-
-function boundaryTimes(line: ConsensusLine): number[] {
-  const t: number[] = [];
-  for (const w of line.words) for (const s of w.syl ?? [[w.start, w.end]]) t.push(s[0]);
-  const last = line.words[line.words.length - 1]!;
-  t.push(last.syl && last.syl.length > 0 ? last.syl[last.syl.length - 1]![1] : last.end);
-  return t;
 }
 
 /** A pitch-note start this far inside a syllable is singing the syllable does not explain. */

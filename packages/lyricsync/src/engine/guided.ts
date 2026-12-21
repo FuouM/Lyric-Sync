@@ -144,8 +144,6 @@ export const GUIDED_DESIGN = {
   joinGapSec: 0.4,
   /** A voice stop (pitch notes) at least this long before the next line is a rest: the line ends there (see joinLineEnds). 0 = off. */
   restMinSec: 1,
-  /** The line's first and last boundary vote like interior ones, times this. */
-  lineEdgeVoteScale: 1,
   durationWeight: 1.5,
   /** Score lost per sixteenth note that a syllable's duration is off a whole number of sixteenths. */
   phaseWeight: 1.6,
@@ -255,7 +253,7 @@ function unaryRows(sk: LineSkeleton, le: LineEvents, pins: Array<number | undefi
         D.rmvpeVote * near(rmvpe, c) + D.harmoVote * near(harmo, c) + D.edgeVote * near(edges, c) +
         (pinnedLine ? D.edge1Vote : D.edge1FreeVote) * near(edges1, c) + D.beatVote * near(e.beats, c) + D.eighthVote * (hasWithin(eighths, c, D.eighthWindowSec) ? 1 : 0);
       for (const rb of raws) if (rb !== null && Math.abs(rb[j]! - c) <= D.voteWindowSec) votes += D.alignerVote;
-      if (outer) return D.lineEdgeVoteScale * votes - sixteenths(c);
+      if (outer) return votes - sixteenths(c);
       return votes - D.priorWeight * Math.min(sixteenths(c), D.priorCapSixteenths);
     });
     if (guide !== null && pins[j] === undefined) {
@@ -384,13 +382,16 @@ function snapToBeats(sk: LineSkeleton, path: number[], D: GuidedDesign): number[
 }
 
 /** Where the voice stops after a syllable [a, b]: the end of the run of pitch notes that overlaps it, following on through notes starting
- *  within 50 ms of the run's end, never past `limit`. undefined when no note overlaps the syllable. */
+ *  within 50 ms of the run's end, never past `limit`. `notes` must be sorted by start time. */
 function voicedUntil(notes: Array<{ start: number; end: number }>, a: number, b: number, limit: number): number | undefined {
   let v: number | undefined;
-  for (const n of notes) if (n.start < b && n.end > a && (v === undefined || n.end > v)) v = n.end;
+  for (const n of notes) {
+    if (n.start >= b) break;
+    if (n.end > a && (v === undefined || n.end > v)) v = n.end;
+  }
   if (v === undefined) return undefined;
-  const sorted = notes.filter((n) => n.start >= a).sort((x, y) => x.start - y.start);
-  for (const n of sorted) {
+  for (const n of notes) {
+    if (n.start < a) continue;
     if (n.start > v + 0.05 || n.start >= limit) break;
     if (n.end > v) v = n.end;
   }
@@ -408,6 +409,7 @@ function joinLineEnds(
   breaths: Array<{ start: number; end: number }>,
   D: GuidedDesign
 ): void {
+  const sortedNotes = [...notes].sort((x, y) => x.start - y.start);
   for (const lp of linePins) {
     if (lp.pins[lp.syllableCount] !== undefined) continue;
     const next = lines[lp.lineIndex + 1];
@@ -416,7 +418,7 @@ function joinLineEnds(
     const last = word.syl![word.syl!.length - 1]!;
     const target = next === undefined ? Infinity : next.words[0]!.syl![0]![0];
     if (D.restMinSec > 0) {
-      const v = voicedUntil(notes, last[0], last[1], target);
+      const v = voicedUntil(sortedNotes, last[0], last[1], target);
       if (v !== undefined && target - v >= D.restMinSec) {
         last[1] = Math.max(last[0] + MIN_SYL_SEC, v);
         word.end = last[1];
