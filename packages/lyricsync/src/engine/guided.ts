@@ -7,6 +7,7 @@ import { applyPath, buildLineSkeleton, chainMarginals, lowerBound, mbrPath, MIN_
 import type { ConsensusLine } from './consensus.ts';
 import type { LinePins } from './pins.ts';
 import { fitLineExtents, marginalError, prepareSolve, reviewLine } from './solve.ts';
+import { rescueLinesWithNeuralAlign } from './neural_align.ts';
 
 /** A trained model's say about one line's boundaries. Boundary j is the start of syllable j (end of j-1); pinned boundaries are never asked. */
 export interface BoundaryGuide {
@@ -553,7 +554,16 @@ function decodeChain(cands: number[][], u: Float64Array[], pair: Float64Array[],
 export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: BoundaryGuide | null; design?: Partial<GuidedDesign> }): SolveOutput {
   const D: GuidedDesign = { ...GUIDED_DESIGN, ...GUIDED_DESIGN_BY_LANG[input.evidence.language], ...input.design };
   const baseGuideScale = GUIDE_SCALE_BY_LANG[input.evidence.language];
-  const { consensus, linePins, ev } = prepareSolve(input);
+  const { consensus: rawConsensus, linePins, ev } = prepareSolve(input, { guardConsensus: input.guide !== null });
+  const { lines: consensus } = input.guide !== null
+    ? rescueLinesWithNeuralAlign(rawConsensus, linePins, input.evidence.boundary, {
+        posteriors: input.evidence.posteriors,
+        nucleusFor: input.evidence.nucleusFor,
+        f0Hz: input.evidence.f0Hz,
+        rmvpeNotes: input.evidence.rmvpeNotes,
+        harmoNotes: input.evidence.harmoNotes,
+      })
+    : { lines: rawConsensus };
   const eighths = eighthGrid(ev.events, D);
   const audio = D.audioVote > 0 ? audioOnsets(input.evidence.audio, input.evidence.sampleRate, D) : [];
   const order = linePins.map((_, i) => i).sort((a, b) => linePins[a]!.lineIndex - linePins[b]!.lineIndex);
