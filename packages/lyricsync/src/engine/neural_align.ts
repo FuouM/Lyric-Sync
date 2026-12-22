@@ -55,7 +55,7 @@ export function getBoundaryTimes(line: ConsensusLine): number[] {
 }
 
 /** Writes boundary times [t_0, ..., t_m] into a cloned line. */
-function writeBoundaryTimes(line: ConsensusLine, times: number[]): ConsensusLine {
+export function writeBoundaryTimes(line: ConsensusLine, times: number[]): ConsensusLine {
   const out = structuredClone(line);
   let idx = 0;
   for (const w of out.words) {

@@ -5,9 +5,10 @@
 import type { BoundaryModelEvidence, LineReview, SolveInput, SolveOutput } from '../types.ts';
 import { applyPath, buildLineSkeleton, chainMarginals, lowerBound, mbrPath, MIN_SYL_SEC, viterbiChain, type EvidenceEvents, type LineSkeleton } from './boundary_dp.ts';
 import type { ConsensusLine } from './consensus.ts';
-import type { LinePins } from './pins.ts';
+import { pinLineBoundaries, type LinePins } from './pins.ts';
 import { fitLineExtents, marginalError, prepareSolve, reviewLine } from './solve.ts';
-import { rescueLinesWithNeuralAlign } from './neural_align.ts';
+import { globalBoundaryTimes } from './global_align.ts';
+import { getBoundaryTimes, rescueLinesWithNeuralAlign, writeBoundaryTimes } from './neural_align.ts';
 
 /** A trained model's say about one line's boundaries. Boundary j is the start of syllable j (end of j-1); pinned boundaries are never asked. */
 export interface BoundaryGuide {
@@ -155,6 +156,12 @@ export const GUIDED_DESIGN = {
   nucleusWeight: 12,
   /** Decoding: 0 = the single best path (Viterbi, fastest and most accurate across the 9-song benchmark); > 0 = minimum-expected-error path at that temperature. */
   mbrTemp: 0,
+  globalPrior: 0,
+  gAligner: 6,
+  gGap: 0.02,
+  gPhone: 0.5,
+  gBound: 1,
+  gMin: 2,
 } as const;
 
 /** The constants of one solve: GUIDED_DESIGN with any overrides (research sweeps). */
@@ -515,6 +522,21 @@ export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: Bounda
         harmoNotes: input.evidence.harmoNotes,
       })
     : { lines: rawConsensus };
+  if (D.globalPrior > 0 && input.guide !== null) {
+    const { boundary, posteriors, nucleusFor, fullBase, fullCombined } = input.evidence;
+    const pinned = linePins.map((lp) => lp.pins);
+    const times = globalBoundaryTimes(consensus, boundary, posteriors, nucleusFor, [
+      fullBase.map((l, i) => getBoundaryTimes(linePins[i]!.isAnchored ? input.sliced[i]!.base : l)),
+      (fullCombined ?? []).map((l, i) => getBoundaryTimes(linePins[i]!.isAnchored ? input.sliced[i]!.combined ?? l : l)),
+      ...(D.globalPrior > 1 ? [consensus.map(getBoundaryTimes)] : []),
+    ], pinned, { alignerWeight: D.gAligner, gapFloor: D.gGap, phoneWeight: D.gPhone, boundaryWeight: D.gBound, minVowelSteps: D.gMin });
+    if (times !== null) {
+      times.forEach((t, i) => {
+        consensus[i] = writeBoundaryTimes(consensus[i]!, t);
+        pinLineBoundaries(consensus[i]!, pinned[i]!);
+      });
+    }
+  }
   const eighths = eighthGrid(ev.events, D);
   const order = linePins.map((_, i) => i).sort((a, b) => linePins[a]!.lineIndex - linePins[b]!.lineIndex);
   const pinnedEnd = new Map(linePins.flatMap((lp) => (lp.pins[lp.syllableCount] === undefined ? [] : [[lp.lineIndex, lp.pins[lp.syllableCount]!] as const])));
