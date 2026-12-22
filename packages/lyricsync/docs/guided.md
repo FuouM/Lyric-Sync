@@ -73,7 +73,7 @@ What to know about these numbers:
 
 - Held-out, free: 19 songs got better, 3 worse. The gain per song is 24.5 ms (95% bootstrap interval 5.0 to 56.2); one very short song contributes a large part of it.
 - Seven of the 22 held-out songs were seen during early development. On the 15 that were not: 65.9 -> 58.3 ms over words, 76.1 -> 66.7 per song, 12 better and 3 worse, but the per-song interval (-0.6 to 23.4) just includes zero.
-- **Rare misses can be larger.** Without the 1 s cap the held-out mean rose from 109 to 128 ms (free). Nearly all of that is one song, where a repeated line was placed 30 to 43 s late, in the outro. Pinning the line's start fixes such a line.
+- **Rare misses can be larger.** Without the 1 s cap the held-out mean rose from 109 to 128 ms (free). One song accounts for all of the rise: a line was placed 30 to 43 s late, in the outro. Pinning that line's start brought its first half back, but the last four words stayed 21 to 32 s late; such a line needs its end (or more words) pinned too.
 - Lines with both ends pinned were not benchmarked, and the three annotated songs in the tables below were not re-run.
 - A solve takes longer: 2.5 s on average instead of 0.45 s on the CPU used here (longest 6.8 s), and 1.3 s when the same loaded song is solved again.
 
