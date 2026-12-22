@@ -61,6 +61,7 @@ Commands
                  syllables). Pins, text and flags stay. generated/ and the cache stay.   [--singer <id> | --all]  (default: the lead)
   grid <song>    Write generated/timing.ai.json for a song with "grid: fixed" in user_input/prompt.yaml: a constant tempo (nearest_bpm), bar 1 at
                  first_downbeat_s (default 0), every beat to the end of the mix. No models. Other songs get their beats from the editor or the wizard.
+                 [--time-signatures <mid|vsq>: first copy the time signatures of this file to time_signatures in prompt.yaml; default 4/4]
   midi <song>    Write the notes of a MIDI file on the song beat grid (generated/timing.ai.json) as JSON: track, channel, program, drum role,
                  pitch, velocity, beat, start, end. --file <mid> --out <file> (required)   [--offset-beats <n>: song beats added to every MIDI beat]
                  [--bpm <n>: time = beat * 60 / n instead of the beat grid]   [--encoding <label>: text encoding of track names, e.g. gbk]
@@ -180,6 +181,7 @@ async function main(argv: string[]): Promise<number> {
       'offset-beats': { type: 'string' },
       offset: { type: 'string' },
       track: { type: 'string' },
+      'time-signatures': { type: 'string' },
       encoding: { type: 'string' },
     },
   });
@@ -260,10 +262,11 @@ async function main(argv: string[]): Promise<number> {
     }
     case 'grid': {
       const song = songFolder(dir);
-      const { file, doc } = await writeFixedGrid(song);
+      const midiFile = values['time-signatures'];
+      const { file, doc, timeSignatures } = await writeFixedGrid(song, midiFile === undefined ? undefined : path.resolve(midiFile));
       emit(
-        { out: file, bpm: doc.bpm, beats: doc.beats.length, bars: doc.downbeats.length, duration: doc.duration },
-        `Wrote ${file}: ${doc.beats.length} beats, ${doc.downbeats.length} downbeats, ${doc.bpm} BPM, ${doc.duration} s.`,
+        { out: file, bpm: doc.bpm, beats: doc.beats.length, bars: doc.downbeats.length, duration: doc.duration, timeSignatures },
+        `Wrote ${file}: ${doc.beats.length} beats, ${doc.downbeats.length} downbeats, ${doc.bpm} BPM, ${doc.duration} s.${timeSignatures.length ? ` Meter: 4/4${timeSignatures.map((c) => `, ${c.beats}/4 from bar ${c.bar}`).join('')}.` : ''}`,
       );
       return 0;
     }

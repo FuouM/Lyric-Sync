@@ -107,7 +107,7 @@ export function beatsDocument(a: BeatAnalysis): BeatsDocument {
 
 /** generated/timing.ai.json of the song in `dir`: a constant-tempo grid when prompt.yaml says `grid: fixed`, else the beat tracker's. */
 export async function songBeatsDocument(dir: string, prompt: PromptManifest): Promise<BeatsDocument> {
-  if (prompt.grid === "fixed") return fixedGridOfPrompt({ mixPath: prompt.songPath, nearestBpm: prompt.nearestBpm, firstDownbeat: prompt.firstDownbeat });
+  if (prompt.grid === "fixed") return fixedGridOfPrompt({ mixPath: prompt.songPath, nearestBpm: prompt.nearestBpm, firstDownbeat: prompt.firstDownbeat, timeSignatures: prompt.timeSignatures });
   return beatsDocument(await trackSongBeats(dir, prompt));
 }
 

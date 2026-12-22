@@ -100,7 +100,19 @@ Run `lyricsync grid <song>`, or turn on Exact BPM in the editor's Tempo Map grou
 - `duration` is the length of the mix (`files.song`), rounded to 1e-3 s.
 - The grid has every beat in the song, up to the end of the mix. A beat up to 0.5 ms after `duration` still counts, because `duration` is rounded. A song of 170.667 s at 135 BPM has 385 beats (0 to 384) and 97 downbeats.
 - When `first_downbeat_s` is more than 0, the grid also has the beats before bar 1 (pickup beats), down to 0 s.
-- Bar 1 is a downbeat. Every 4th beat from it, forward and back, is a downbeat (4/4).
+- Bar 1 is a downbeat. Every 4th beat from it, forward and back, is a downbeat (4/4), unless the song has `time_signatures`.
+- `time_signatures` in `prompt.yaml` lists the bars where the meter changes. From bar `bar` on, a bar has `beats` beats (quarter notes). The bars before the first entry are 4/4. Pickup bars are as long as bar 1. A single 2/4 bar needs two entries:
+
+  ```yaml
+  time_signatures:
+    - bar: 48
+      beats: 2
+    - bar: 49
+      beats: 4
+  ```
+
+- `lyricsync grid <song> --time-signatures <file>` copies the time signatures of a MIDI or VSQ file into `prompt.yaml` and writes the grid. Bar 1 of the file is bar 1 of the song. The tempo of the file is not used. A bar that is not a whole number of quarter notes (7/8) is an error.
+- The wizard has no control for this: a new song is 4/4. The tempo re-fit of the editor keeps `time_signatures`. The editor itself still draws 4/4 bar lines when `first_downbeat_s` is set. The file is correct.
 - `tempo_changes` and `beat_pins` in the file are ignored. They stay in the file, so you can go back to `grid: tracked`.
 - A `grid` value other than `tracked` or `fixed` is an error. `lyricsync grid` on a song without `grid: fixed` is an error.
 - Calibration files, `generated/notes.json` and the other files that use the grid do not change by themselves. Run `lyricsync notes <song>` again to put the notes on the new grid.

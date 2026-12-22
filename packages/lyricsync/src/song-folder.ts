@@ -22,6 +22,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { BeatPin, FeaturesDocument, TempoChange } from 'beatsync';
 import { parseCalibrationDoc, type CalibrationDoc } from './calibration-doc.ts';
+import type { MeterChange } from './fixed-grid.ts';
 import { parseUst, type Ust } from './formats/ust.ts';
 import { isNumber, isRecord } from './guards.ts';
 import { parsePlacements, parseRenderIndex, type Placements, type RenderIndex } from './placements.ts';
@@ -34,6 +35,7 @@ export type { PlacementClip, PlacementLane, Placements, RenderEntry, RenderIndex
 export { clipTickRange, defaultPlacements, parsePlacements, parseRenderIndex, splitClip } from './placements.ts';
 export type { Singer, Singers } from './singers.ts';
 export { calibratedFileFor, leadSinger, lyricsFileFor, parseSingers, SINGER_ID_RE, singerOfVoiceDir } from './singers.ts';
+export type { MeterChange } from './fixed-grid.ts';
 export type { Ust, UstNote } from './formats/ust.ts';
 export { parseUst, UST_TICKS_PER_BEAT } from './formats/ust.ts';
 export { beatAt, beatTime } from './beat-grid.ts';
@@ -109,6 +111,8 @@ export interface SongPrompt {
   firstDownbeat: number | null;
   /** `grid` of prompt.yaml: "tracked" (default, the beat tracker) or "fixed" (a constant tempo from nearest_bpm and first_downbeat_s; tempo_changes and beat_pins are ignored). */
   grid: GridMode;
+  /** time_signatures: from bar `bar` on, a bar has `beats` beats. Only the fixed grid uses it. Empty when the song is 4/4. */
+  timeSignatures: MeterChange[];
 }
 
 /** generated/timing.ai.json (beatsync output). */
@@ -132,6 +136,7 @@ export interface PromptManifest {
   beatPins: BeatPin[];
   firstDownbeat: number | null;
   grid: GridMode;
+  timeSignatures: MeterChange[];
 }
 
 export interface SongInputs {
@@ -273,6 +278,20 @@ function stemList(value: unknown, key: string, file: string): string[] {
   throw new Error(`${file}: files.stems.${key} must be a file name or a list of file names.`);
 }
 
+/** `time_signatures` of prompt.yaml: a list of `{ bar: bar number, beats: beats per bar from there on }` in bar order; absent means 4/4. */
+function timeSignatures(value: unknown, file: string): MeterChange[] {
+  if (value === undefined || value === null) return [];
+  const isCount = (v: unknown): v is number => isNumber(v) && Number.isInteger(v) && v >= 1;
+  if (!Array.isArray(value) || !value.every((c) => isRecord(c) && isCount(c.bar) && isCount(c.beats))) {
+    throw new Error(`${file}: time_signatures must be a list of { bar: number, beats: number } (whole numbers from 1).`);
+  }
+  const meter = value.map((c: MeterChange): MeterChange => ({ bar: c.bar, beats: c.beats }));
+  meter.forEach((c, k) => {
+    if (k > 0 && c.bar <= meter[k - 1]!.bar) throw new Error(`${file}: time_signatures must be in bar order (bar ${c.bar} is after bar ${meter[k - 1]!.bar}).`);
+  });
+  return meter;
+}
+
 /** `beat_pins` of prompt.yaml: a list of `{ beat: beat number, at: seconds }`; absent means no beat is fixed. Order is checked by the beat tracker. */
 function beatPins(value: unknown, file: string): BeatPin[] {
   if (value === undefined || value === null) return [];
@@ -334,6 +353,7 @@ export function readSongPrompt(dir: string): SongPrompt {
     beatPins: beatPins(prompt.beat_pins, promptFile),
     firstDownbeat: isNumber(prompt.first_downbeat_s) ? prompt.first_downbeat_s : null,
     grid: gridMode(prompt.grid, promptFile),
+    timeSignatures: timeSignatures(prompt.time_signatures, promptFile),
   };
 }
 
@@ -409,7 +429,7 @@ export function readFeatures(dir: string): FeaturesDocument {
 export function readPromptManifest(roots: SongsRoots, id: string): PromptManifest {
   const prompt = readSongPrompt(existingSongDir(roots, id));
   if (!fs.existsSync(prompt.mixPath)) throw new Error(`Full mix not found: ${prompt.mixPath}`);
-  return { songPath: prompt.mixPath, nearestBpm: prompt.nearestBpm, tempoChanges: prompt.tempoChanges, beatPins: prompt.beatPins, firstDownbeat: prompt.firstDownbeat, grid: prompt.grid };
+  return { songPath: prompt.mixPath, nearestBpm: prompt.nearestBpm, tempoChanges: prompt.tempoChanges, beatPins: prompt.beatPins, firstDownbeat: prompt.firstDownbeat, grid: prompt.grid, timeSignatures: prompt.timeSignatures };
 }
 
 /** The lyricsync inputs of song `id`: lyrics contract, language, vocal and beat grid. */
@@ -436,6 +456,28 @@ export function songInputs(roots: SongsRoots, id: string): SongInputs {
   };
 }
 
+/** Removes the top-level `key` of prompt.yaml, with its block, from `lines`. */
+function removeKey(lines: string[], key: string): void {
+  const start = lines.findIndex((l) => new RegExp(`^${key}\\s*:`).test(l));
+  if (start === -1) return;
+  let end = start + 1;
+  while (end < lines.length && (/^\s+\S/.test(lines[end]!) || /^-\s/.test(lines[end]!))) end++;
+  lines.splice(start, end - start);
+}
+
+/**
+ * `prompt` (the text of user_input/prompt.yaml) with its `time_signatures` block set after `grid`, which it must have; an empty
+ * `meter` (4/4) removes the block. Every other line stays.
+ */
+export function withTimeSignatures(prompt: string, meter: readonly MeterChange[]): string {
+  const eol = prompt.includes('\r\n') ? '\r\n' : '\n';
+  const lines = prompt.split(/\r?\n/);
+  removeKey(lines, 'time_signatures');
+  const block = meter.length > 0 ? ['time_signatures:', ...meter.flatMap((c) => [`  - bar: ${c.bar}`, `    beats: ${c.beats}`])] : [];
+  lines.splice(lines.findIndex((l) => /^grid\s*:/.test(l)) + 1, 0, ...block);
+  return lines.join(eol);
+}
+
 /**
  * `prompt` (the text of user_input/prompt.yaml) with its beat map set: `nearest_bpm` is the tempo at the start, `changes` the
  * `tempo_changes` block and `pins` the `beat_pins` block after it (and after `first_downbeat_s` when there is one); none removes
@@ -446,13 +488,8 @@ export function withBeatMap(prompt: string, nearestBpm: number, changes: readonl
   const lines = prompt.split(/\r?\n/);
   const num = (v: number): string => String(Number(v.toFixed(3)));
 
-  for (const key of ['tempo_changes', 'beat_pins']) {
-    const start = lines.findIndex((l) => new RegExp(`^${key}\\s*:`).test(l));
-    if (start === -1) continue;
-    let end = start + 1;
-    while (end < lines.length && (/^\s+\S/.test(lines[end]!) || /^-\s/.test(lines[end]!))) end++;
-    lines.splice(start, end - start);
-  }
+  removeKey(lines, 'tempo_changes');
+  removeKey(lines, 'beat_pins');
 
   const bpmLine = `nearest_bpm: ${num(nearestBpm)}`;
   const bpmAt = lines.findIndex((l) => /^nearest_bpm\s*:/.test(l));
