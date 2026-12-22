@@ -16,6 +16,8 @@ import { SUB_FORMATS, type SubFormat } from './formats/subs.ts';
 import { retimeSong } from './retime.ts';
 import { exportSubs } from './subs-song.ts';
 import { songMidiNotes } from './midi-song.ts';
+import { backupSongFiles } from './song-backups.ts';
+import { formatVsqIssue, songVsqImport } from './vsq-import.ts';
 import { writeFixedGrid } from './grid-song.ts';
 
 const HELP = `lyricsync - singing-voice lyrics timing (vocal stem + lyrics -> word/syllable lyrics.json)
@@ -47,6 +49,9 @@ Commands
                  song beat grid (generated/timing.ai.json), with its singer (user_input/singers.json).
   import ust <song>  Write the singers' calibration files from the placed UST notes and user_input/ust.map.json. Every map
                  check runs first; a failure names the lane, the lyric line and the UST note.   [--dry: check, write nothing] [--singer <id,...>]
+  import vsq <song>  Write user_input/lyrics.calibrated.json from the notes of a VOCALOID2 file, aligned with user_input/lyrics.txt (romaji).
+                 --file <vsq> (required)   [--track <n>: vocal track, default 1] [--offset <s>: added to every time] [--dry: write nothing]
+                 Lists every note and syllable that do not agree. The file it replaces goes to backups/.
   train <manifest.json>  (developers) Fit anchored + free DP weights on annotated songs: --out-dir <dir> [--held-out-dir <dir>]
                  [--epochs 3] [--lr 0.1] [--l2 0.2] [--tau-ms 4]. See docs/training.md.
   export subs <song>  Write subtitle files from the calibration files (a line at a time, a syllable lit at a time, as in the pve player).
@@ -173,6 +178,8 @@ async function main(argv: string[]): Promise<number> {
       by: { type: 'string' },
       file: { type: 'string' },
       'offset-beats': { type: 'string' },
+      offset: { type: 'string' },
+      track: { type: 'string' },
       encoding: { type: 'string' },
     },
   });
@@ -307,9 +314,28 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case 'import': {
-      if (dir !== 'ust') throw new UsageError(`Unknown import format "${dir}": only "ust" is supported.`);
+      if (dir !== 'ust' && dir !== 'vsq') throw new UsageError(`Unknown import format "${dir}": "ust" and "vsq" are supported.`);
       const song = songFolder(positionals[1]);
       const dry = values.dry === true;
+      if (dir === 'vsq') {
+        if (values.file === undefined) throw new UsageError('import vsq needs --file <vsq>.');
+        const { doc, issues, track } = songVsqImport(song, path.resolve(values.file), {
+          track: values.track === undefined ? undefined : num(values.track, '--track'),
+          offset: values.offset === undefined ? undefined : num(values.offset, '--offset'),
+        });
+        const file = 'user_input/lyrics.calibrated.json';
+        if (!dry) {
+          backupSongFiles(song, [file], 'import-vsq');
+          writeJson(path.join(song, file), doc);
+        }
+        const flags = doc.lines.flatMap((l) => l.words.flatMap((w) => w.sylCalibrated ?? []));
+        const pinned = flags.filter(Boolean).length;
+        emit(
+          { dry, file, track, lines: doc.lines.length, syllables: flags.length, pinned, issues },
+          `${dry ? 'Would write' : 'Wrote'} ${file} from track "${track}": ${doc.lines.length} lines, ${flags.length} syllables (${pinned} pinned). ${issues.length} to review.${issues.map((i) => `\n  ${formatVsqIssue(i)}`).join('')}`,
+        );
+        return 0;
+      }
       const allFiles = songUstImport(song);
       const singers = values.singer ? values.singer.split(',').map((s) => s.trim()) : undefined;
       const files = singers ? allFiles.filter((f) => singers.includes(f.singer)) : allFiles;

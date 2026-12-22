@@ -103,6 +103,7 @@ A song with rendered UST vocal tracks (`generated/renders/`, `user_input/placeme
 ```bash
 lyricsync notes <song> [--json]              # writes generated/notes.json: every UST note that a placed clip plays, on the song grid
 lyricsync import ust <song> [--dry] [--json] # writes the singers' calibration files from the placed notes and user_input/ust.map.json
+lyricsync import vsq <song> --file <vsq> [--track n] [--offset s] [--dry] [--json] # writes lyrics.calibrated.json from the notes of a VOCALOID2 file
 ```
 
 `import ust` runs every check of `user_input/ust.map.json` first. A failure names the lane, the lyric line and the UST note number, and nothing is written. `--dry` runs the checks and writes nothing. File formats: [docs/formats.md](docs/formats.md) (singers, UST files, placed notes, UST map, UST import). Complete workflow guide: [docs/multivocal-ust-workflow.md](docs/multivocal-ust-workflow.md).

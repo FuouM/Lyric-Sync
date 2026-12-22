@@ -273,6 +273,30 @@ For each singer with mapped lanes, the import writes the singer's calibration fi
 - The lead singer's file gets the sections of the map. The files of the other singers have no sections.
 - The import overwrites the calibration files of the singers with mapped lanes and does not touch other files. A failed check or a syllable without a placed note stops the import before it writes a file. `--dry` runs every check and writes nothing.
 
+## VSQ files (`lyricsync/formats`)
+
+`parseVsq(bytes)` reads a VOCALOID2 `.vsq` file. This is a MIDI file with the VOCALOID data as Shift_JIS text. `.vsqx` and `.vpr` are not supported.
+
+- `midi` is the parsed MIDI file, with the tempo map and the time signatures. `preMeasure` is the number of bars before bar 1.
+- Each of the `tracks` has a `name` and `notes`. A note has `tick`, `len`, `pitch`, `lyric`, `phonemes` and `dynamics`.
+- `tick` counts from the start of the file, and the pre-measure bars count. `midiTickToSeconds(vsq.midi, tick)` gives the seconds.
+
+## VSQ import (`lyricsync import vsq <song> --file <vsq>`)
+
+The import aligns the notes of one vocal track with `user_input/lyrics.txt` (Japanese romaji) and writes `user_input/lyrics.calibrated.json`. It needs no map file, no placements and no beat grid.
+
+| Option | Meaning |
+|---|---|
+| `--file` | The VSQ file. |
+| `--track <n>` | The vocal track, from 1. Default 1. |
+| `--offset <s>` | Seconds added to every time. A negative value needs the form `--offset=-0.5`. Default 0. |
+| `--dry` | Write nothing. |
+
+- A note that repeats the vowel of the syllable before it holds that syllable (`か あ` for `ka`). A long vowel can be sung as spelled or as spoken (`よ う` or `よ お` for `yo|u`).
+- A syllable without a note of its own (a closure, a long vowel) shares the note before it. The note is split evenly, and these syllables get `sylCalibrated: false`. Every other syllable that agrees with its note gets `true`.
+- The command lists each disagreement: a note with a different mora, a syllable without a note, and a note that is not in the lyrics (an ad-lib). A syllable with a different mora is not pinned. An ad-lib gets no syllable. Correct `lyrics.txt` and import again, or correct the lines in the editor.
+- The sections of the calibration file stay. The file that the import replaces goes to `backups/`.
+
 ## Subtitles (`lyricsync export subs <song> --out <dir>`)
 
 The command writes subtitle files from the calibration files. It never writes into the song folder unless you pass that folder as `--out`.
