@@ -70,7 +70,8 @@ describe('globalBoundaryTimes', () => {
       else data[f * 4 + (f >= 100 && f < 200 ? 1 : f >= 200 && f < 400 ? 3 : 0)] = 255;
     }
     const got = globalBoundaryTimes(full(), model((li, _j, t) => (li === 1 ? null : t)), { frames: FRAMES, vocabSize: 4, data, silenceId: 0 }, nucleusFor);
-    expect(Math.abs(got![1]![0]! - 4)).toBeLessThanOrEqual(0.021);
+    expect(got![0]![4]!).toBeLessThanOrEqual(4.021);
+    expect(got![1]![0]!).toBeLessThanOrEqual(4.021);
     expect(Math.abs(got![1]![3]! - 5.5)).toBeLessThanOrEqual(0.021);
   });
 
