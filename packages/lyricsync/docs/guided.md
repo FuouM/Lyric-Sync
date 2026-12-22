@@ -49,7 +49,37 @@ int4 moves results by up to 1.7 ms per song in either direction (free mode got w
   A clean song takes two solves. The thresholds come from the gap between the two groups; the strength from a guide-weight sweep on the Ritsu test songs. A fixed weight of 15 (= 4.5 x 3.33) gives the same Ritsu numbers but costs the annotated songs +2.1 / +1.9 ms and pdoom and breaked_jazzpop about +30 ms in free mode. The model was fine-tuned on the 40 other Ritsu songs, so how sharp it is on clean vocals unlike its training data (clean English) is not measured.
 - `review`: each boundary's expected error comes from the chain's own posterior, its scores read as log-potentials. On the annotated songs (free mode) the mean expected error of the listed boundaries is 40 ms against 35 ms real, and it ranks lines about as well as the trained method's CRF posterior (Spearman 0.51 against 0.55). It ranks, it does not measure: treat it as "look here first".
 
+## Whole-song aligner (English)
+
+The solver above only searches about a second around a starting estimate. When both forced aligners lose their place (an ad-lib, a repeated phrase, a held note), the line stays lost. For English, `globalBoundaryTimes` (`src/engine/global_align.ts`) now supplies that estimate. It is one left-to-right Viterbi pass over the whole song at 50 steps per second:
+
+- Each syllable is a chain onset -> vowel -> coda. Before every word there may be a gap, which absorbs silence and singing that is not in the lyrics.
+- Entering a vowel earns the boundary model's score for that boundary. Every step earns the base aligner's posterior of the state's phone.
+- The two forced aligners' times are opinions: being away from one costs score, up to a cap at 0.5 s, so other evidence can outvote them.
+- Pinned syllable starts are fixed. Pinned line ends are applied afterwards.
+
+`priorWeight` is 1 for English (0.3 elsewhere), because the estimate deserves more trust. Japanese does not use any of this (`globalPrior: 0`): there was no Japanese song material to measure it on.
+
+**Benchmark.** 44 English songs of the MUSDB18 test set (true vocal stems, Zenodo 1117372) with word-level annotations (Zenodo 15547046) and lyrics (Zenodo 3989267). Constants were set on 22 songs (every second one in sorted order), then the other 22 were run once. Error = word start against the label, each word capped at 1 s, no beat snap. The labels have a constant 200 ms offset, which was removed, and mark a word's first consonant where the solver marks the vowel; a median offset per initial consonant, taken from the previous solver on the tuning songs, corrects for that. Previous -> new:
+
+| | Words | Capped mean, ms | Mean of song means, ms | Within 50 ms | Within 300 ms |
+|---|---|---|---|---|---|
+| Tuning songs, free | 5658 | 70.1 -> 58.1 | 110.0 -> 77.0 | 77.3 -> 80.1% | 94.8 -> 96.1% |
+| **Held-out songs, free** | 6114 | **64.0 -> 53.4** | **82.5 -> 58.0** | 78.4 -> 81.1% | 95.5 -> 97.1% |
+| Held-out songs, line starts pinned | 6114 | 55.7 -> 44.9 | 68.0 -> 49.5 | 80.2 -> 82.3% | 96.6 -> 98.2% |
+| Held-out songs, free, beat snap on | 6114 | 66.3 -> 55.9 | 85.1 -> 60.7 | 75.7 -> 78.2% | 95.5 -> 97.1% |
+
+What to know about these numbers:
+
+- Held-out, free: 19 songs got better, 3 worse. The gain per song is 24.5 ms (95% bootstrap interval 5.0 to 56.2); one very short song contributes a large part of it.
+- Seven of the 22 held-out songs were seen during early development. On the 15 that were not: 65.9 -> 58.3 ms over words, 76.1 -> 66.7 per song, 12 better and 3 worse, but the per-song interval (-0.6 to 23.4) just includes zero.
+- **Rare misses can be larger.** Without the 1 s cap the held-out mean rose from 109 to 128 ms (free). One song accounts for all of the rise: a line was placed 30 to 43 s late, in the outro. Pinning that line's start brought its first half back, but the last four words stayed 21 to 32 s late; such a line needs its end (or more words) pinned too.
+- Lines with both ends pinned were not benchmarked, and the three annotated songs in the tables below were not re-run.
+- A solve takes longer: 2.5 s on average instead of 0.45 s on the CPU used here (longest 6.8 s), and 1.3 s when the same loaded song is solved again.
+
 ## Accuracy
+
+These numbers predate the whole-song aligner.
 
 Mean syllable-edge error against the calibrated labels, in ms, on the three annotated songs (the previous, GTSinger-only model in brackets):
 
