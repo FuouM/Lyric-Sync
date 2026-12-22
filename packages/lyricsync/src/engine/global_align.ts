@@ -9,28 +9,29 @@
 // It is one left-to-right Viterbi pass over the song at 50 fps (the solver that follows refines the times). A syllable is a chain of states onset? -> vowel -> coda?, and before every word there
 // is an optional gap state. Entering a vowel at frame t earns boundaryWeight * (the boundary model's score of that boundary at t). A gap absorbs
 // silence, and also singing the lyrics do not contain, at the price of a floor probability per frame.
+// The forced aligners' own times still count, as opinions that can be outvoted. Constants: set on the tuning half of the benchmark in docs/guided.md.
 
 import type { BoundaryModelEvidence, NucleusResolver, Posteriorgram } from '../types.ts';
 import type { ConsensusLine } from './consensus.ts';
 
 export const GLOBAL_ALIGN = {
-  /** Weight of the boundary model's score (embedding . query / sqrt(dim) + logit) at the start of each vowel, and at the end of each line. */
-  boundaryWeight: 1,
+  /** Weight of the boundary model's score (embedding . query / sqrt(dim) + logit) at the start of each vowel. */
+  boundaryWeight: 1.5,
   /** Weight of the log posterior of a state's phone, per frame. */
-  phoneWeight: 0.5,
+  phoneWeight: 0.25,
   /** Phone posteriors are never below this: sung vowels are often heard as their neighbours. */
   phoneFloor: 0.02,
   /** A gap frame is worth at least this probability, so singing that is not in the lyrics can be skipped. */
-  gapFloor: 0.05,
+  gapFloor: 0.01,
   /** Cost of a gap inside a line (breath, rest); gaps between lines are free. */
   gapPenalty: 2,
   /** and per second of such a gap: a line is sung in one go, so a word far from the rest of its line is misplaced. */
-  gapPerSec: 2,
+  gapPerSec: 3,
   /** A forced aligner's time for a boundary: score lost at alignerCapSec or further from it (per aligner), growing linearly up to there. */
   alignerWeight: 3,
   alignerCapSec: 0.5,
   /** Shortest vowel, in 20 ms steps. */
-  minVowelSteps: 2,
+  minVowelSteps: 3,
 } as const;
 
 export type GlobalAlignDesign = Record<keyof typeof GLOBAL_ALIGN, number>;
@@ -54,8 +55,8 @@ interface StateGraph {
   /** [line, boundary] whose score the state earns when it is entered. */
   boundary: Array<[number, number] | null>;
   preds: number[][];
-  /** First and last state of every syllable, per line; the syllable starts where its first state is entered. */
-  syllables: Array<Array<{ first: number; vowel: number }>>;
+  /** The first vowel state of every syllable, per line: the syllable starts where it is entered. */
+  vowels: number[][];
   /** Syllable index (flat over the song) per state; -1 for gaps. */
   owner: number[];
   /** States the path may start / end in. */
@@ -64,7 +65,7 @@ interface StateGraph {
 }
 
 function buildGraph(lines: ConsensusLine[], nucleusFor: NucleusResolver, D: GlobalAlignDesign): StateGraph {
-  const g: StateGraph = { phone: [], noStay: [], inLine: [], cost: [], boundary: [], preds: [], syllables: [], owner: [], starts: [], ends: [] };
+  const g: StateGraph = { phone: [], noStay: [], inLine: [], cost: [], boundary: [], preds: [], vowels: [], owner: [], starts: [], ends: [] };
   const add = (phone: number, preds: number[], owner: number, extra: { noStay?: boolean; inLine?: boolean; cost?: number; boundary?: [number, number] } = {}): number => {
     g.phone.push(phone);
     g.noStay.push(extra.noStay ?? false);
@@ -78,7 +79,7 @@ function buildGraph(lines: ConsensusLine[], nucleusFor: NucleusResolver, D: Glob
   let exits: number[] = [];
   let flat = 0;
   lines.forEach((line, li) => {
-    const syllables: StateGraph['syllables'][number] = [];
+    const vowels: number[] = [];
     let j = 0;
     line.words.forEach((w, wi) => {
       const n = w.syl && w.syl.length > 0 ? w.syl.length : 1;
@@ -87,27 +88,63 @@ function buildGraph(lines: ConsensusLine[], nucleusFor: NucleusResolver, D: Glob
       let from = [gap, ...exits];
       for (let si = 0; si < n; si++, j++, flat++) {
         const ph = nucleusFor(w.w ?? '', si, w.sylText?.[si] ?? w.w ?? '', n);
-        let first = -1;
-        if (ph.first >= 0 && ph.first !== ph.nucleus) {
-          first = add(ph.first, from, flat);
-          from = [first, ...from];
-        }
+        if (ph.first >= 0 && ph.first !== ph.nucleus) from = [add(ph.first, from, flat), ...from];
         let vowel = -1;
         for (let k = 0; k < Math.max(1, D.minVowelSteps); k++) {
           const v = add(ph.nucleus >= 0 ? ph.nucleus : UNKNOWN, k === 0 ? from : [g.phone.length - 1], flat, { noStay: k + 1 < D.minVowelSteps, ...(k === 0 ? { boundary: [li, j] as [number, number] } : {}) });
           if (k === 0) vowel = v;
         }
-        syllables.push({ first: first >= 0 ? first : vowel, vowel });
+        vowels.push(vowel);
         exits = [g.phone.length - 1];
         if (ph.last >= 0 && ph.last !== ph.nucleus) exits = [add(ph.last, exits, flat), ...exits];
         from = exits;
       }
     });
-    g.syllables.push(syllables);
+    g.vowels.push(vowels);
   });
   const tail = add(GAP, exits, -1);
   g.ends = [tail, ...exits];
   return g;
+}
+
+/** The boundary model's score of one boundary at every step (the best of the step's frames). Cached per song: it does not depend on the pins, and
+ *  the editor solves the same song again after every pin. */
+const scoreCache = new WeakMap<BoundaryModelEvidence, Map<string, Float32Array>>();
+function boundaryScores(boundary: BoundaryModelEvidence, line: number, j: number, steps: number): Float32Array {
+  let cache = scoreCache.get(boundary);
+  if (cache === undefined) scoreCache.set(boundary, (cache = new Map()));
+  const key = `${line}:${j}`;
+  const known = cache.get(key);
+  if (known !== undefined && known.length === steps) return known;
+  const { dim, frames, queries } = boundary;
+  const stride = dim + 1;
+  const scale = 1 / Math.sqrt(dim);
+  const q = Float64Array.from(queries[line]![j]!, (x) => x * scale);
+  const row = new Float32Array(steps);
+  for (let t = 0; t < steps; t++) {
+    let best = -Infinity;
+    for (let f = t * FRAMES_PER_STEP; f < (t + 1) * FRAMES_PER_STEP; f++) {
+      const at = f * stride;
+      // Four running sums instead of one: this product is most of the solve time, and independent sums run in parallel.
+      let s = frames[at + dim]!;
+      let s1 = 0;
+      let s2 = 0;
+      let s3 = 0;
+      let k = 0;
+      for (; k + 3 < dim; k += 4) {
+        s += frames[at + k]! * q[k]!;
+        s1 += frames[at + k + 1]! * q[k + 1]!;
+        s2 += frames[at + k + 2]! * q[k + 2]!;
+        s3 += frames[at + k + 3]! * q[k + 3]!;
+      }
+      for (; k < dim; k++) s += frames[at + k]! * q[k]!;
+      s += s1 + s2 + s3;
+      if (s > best) best = s;
+    }
+    row[t] = best;
+  }
+  cache.set(key, row);
+  return row;
 }
 
 /** Boundary times of every line, [t_0 .. t_m], from one pass over the whole song; null when the evidence cannot support it. Syllables start at their
@@ -122,10 +159,9 @@ export function globalBoundaryTimes(
   design: Partial<GlobalAlignDesign> = {}
 ): number[][] | null {
   const D: GlobalAlignDesign = { ...GLOBAL_ALIGN, ...design };
-  const { dim, frames, queries } = boundary;
+  const { queries } = boundary;
   const stepSec = FRAMES_PER_STEP / boundary.fps;
-  const stride = dim + 1;
-  const total = Math.min(Math.floor(frames.length / stride), posteriors.frames);
+  const total = Math.min(Math.floor(boundary.frames.length / (boundary.dim + 1)), posteriors.frames);
   const T = Math.floor(total / FRAMES_PER_STEP);
   if (T === 0 || lines.length === 0) return null;
   if (lines.some((l, li) => queries[li]?.length !== l.words.reduce((n, w) => n + (w.syl && w.syl.length > 0 ? w.syl.length : 1), 0) + 1)) return null;
@@ -158,21 +194,9 @@ export function globalBoundaryTimes(
   const lineGap = emissionOf(GAP).map((e) => e - D.gapPerSec * stepSec);
   const emissions = g.phone.map((p, s) => (p === GAP && g.inLine[s] ? lineGap : emissionOf(p)));
 
-  // Boundary scores, computed lazily per state: the best of the step's frames.
-  const scale = 1 / Math.sqrt(dim);
   const entry = g.boundary.map((b) => {
     if (b === null) return null;
-    const q = queries[b[0]]![b[1]]!;
-    const row = new Float32Array(T);
-    for (let t = 0; t < T; t++) {
-      let best = -Infinity;
-      for (let f = t * FRAMES_PER_STEP; f < (t + 1) * FRAMES_PER_STEP; f++) {
-        let s = frames[f * stride + dim]!;
-        for (let k = 0; k < dim; k++) s += frames[f * stride + k]! * q[k]! * scale;
-        if (s > best) best = s;
-      }
-      row[t] = D.boundaryWeight * best;
-    }
+    const row = boundaryScores(boundary, b[0], b[1], T).map((x) => x * D.boundaryWeight);
     const pin = pins[b[0]]?.[b[1]];
     if (pin !== undefined) {
       const at = Math.max(1, Math.min(T - 1, Math.round(pin / stepSec)));
@@ -188,26 +212,48 @@ export function globalBoundaryTimes(
     return row;
   });
 
+  // The graph and the scores as flat arrays, laid out in the order the loop below reads them.
+  const predStart = new Int32Array(S + 1);
+  for (let s = 0; s < S; s++) predStart[s + 1] = predStart[s]! + g.preds[s]!.length;
+  const predFlat = Int32Array.from(g.preds.flat());
+  const noStay = Uint8Array.from(g.noStay, Number);
+  const cost = Float64Array.from(g.cost);
+  const rows = [...new Set(emissions)];
+  const rowIndex = new Map(rows.map((r, i) => [r, i]));
+  const emissionIndex = Int32Array.from(emissions, (r) => rowIndex.get(r)!);
+  const emissionAt = new Float64Array(rows.length);
+
   let prev = new Float64Array(S).fill(-Infinity);
   let cur = new Float64Array(S);
-  // 0 = stayed, k + 1 = came from preds[s][k].
+  // 0 = stayed, k + 1 = came from the state's k-th predecessor.
   const back = new Uint8Array(S * T);
   for (const s of g.starts) prev[s] = emissions[s]![0]!;
   for (let t = 1; t < T; t++) {
     const row = t * S;
+    for (let i = 0; i < rows.length; i++) emissionAt[i] = rows[i]![t]!;
     for (let s = 0; s < S; s++) {
-      let best = g.noStay[s] ? -Infinity : prev[s]!;
+      let best = noStay[s] === 1 ? -Infinity : prev[s]!;
       let from = 0;
-      const preds = g.preds[s]!;
-      const enter = (entry[s] === null ? 0 : entry[s]![t]!) - g.cost[s]!;
-      for (let k = 0; k < preds.length; k++) {
-        const v = prev[preds[k]!]! + enter;
-        if (v > best) {
-          best = v;
-          from = k + 1;
+      const start = predStart[s]!;
+      const end = predStart[s + 1]!;
+      let entering = -Infinity;
+      let which = 0;
+      for (let k = start; k < end; k++) {
+        const v = prev[predFlat[k]!]!;
+        if (v > entering) {
+          entering = v;
+          which = k - start + 1;
         }
       }
-      cur[s] = best + emissions[s]![t]!;
+      if (which > 0) {
+        const score = entry[s];
+        const v = entering + (score === null ? 0 : score![t]!) - cost[s]!;
+        if (v > best) {
+          best = v;
+          from = which;
+        }
+      }
+      cur[s] = best + emissionAt[emissionIndex[s]!]!;
       back[row + s] = from;
     }
     [prev, cur] = [cur, prev];
@@ -216,8 +262,8 @@ export function globalBoundaryTimes(
   for (const e of g.ends) if (prev[e]! > prev[s]!) s = e;
   if (prev[s] === -Infinity) return null;
 
-  const entered = new Float64Array(S).fill(-1);
-  const left = new Float64Array(S).fill(-1);
+  const entered = new Float64Array(S);
+  const left = new Float64Array(S);
   left[s] = T;
   for (let t = T - 1; t > 0; t--) {
     const from = back[t * S + s]!;
@@ -226,12 +272,12 @@ export function globalBoundaryTimes(
     s = g.preds[s]![from - 1]!;
     left[s] = t;
   }
-  return g.syllables.map((syls) => {
-    const times = syls.map((y) => entered[y.vowel]! * stepSec);
+  return g.vowels.map((vowels) => {
+    const times = vowels.map((v) => entered[v]! * stepSec);
     // The line ends where the last state of its last syllable is left.
-    const owner = g.owner[syls[syls.length - 1]!.vowel]!;
+    const last = vowels[vowels.length - 1]!;
     let end = 0;
-    for (let k = syls[syls.length - 1]!.vowel; k < S && g.owner[k] === owner; k++) end = Math.max(end, left[k]!);
+    for (let k = last; k < S && g.owner[k] === g.owner[last]; k++) end = Math.max(end, left[k]!);
     times.push(end * stepSec);
     return times;
   });
