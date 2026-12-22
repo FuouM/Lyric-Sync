@@ -71,12 +71,14 @@ interface Syllable {
 const HOLD = '-';
 /** A rest longer than this ends a held syllable (seconds). */
 const MAX_HOLD_REST = 0.2;
+/** A rest longer than this is more likely between two lines than inside one (seconds). */
+const LINE_REST = 1;
 
 /**
  * Whole numbers, so that equal paths compare equal. `extra` is the first note of an ad-lib, `extraNext` each one after it: as cheap
  * as a hold, so a long ad-lib never pulls a syllable away from its own note.
  */
-const COST = { hold: 1, extraNext: 1, particle: 1, closure: 2, long: 3, nasal: 10, extra: 15, unsung: 20, mismatch: 30 };
+const COST = { hold: 1, extraNext: 1, particle: 1, closure: 2, long: 3, restInLine: 8, nasal: 10, extra: 15, unsung: 20, mismatch: 30 };
 
 const round6 = (x: number): number => Math.round(x * 1e6) / 1e6;
 const phonesOf = (mora: string): string => dictionaryG2P('ja').phonesForWord(mora)?.join(' ') ?? mora;
@@ -186,7 +188,7 @@ function align(notes: readonly Sung[], syl: readonly Syllable[]): Op[] {
         if (s) relax(at, at + 2, c + share[j]!, Op.Share);
         if (!n) continue;
         const next = ((i + 1) * width + j) * 2;
-        if (s) relax(at, next + 2, c + matchCost(n, s), Op.Match);
+        if (s) relax(at, next + 2, c + matchCost(n, s) + (!s.first && n.rest > LINE_REST ? COST.restInLine : 0), Op.Match);
         if (closed === 0 && j > 0 && canHold(n, syl[j - 1]!)) relax(at, next, c + COST.hold, Op.Hold);
         relax(at, next + 1, c + (closed === 1 ? COST.extraNext : COST.extra), Op.Extra);
       }

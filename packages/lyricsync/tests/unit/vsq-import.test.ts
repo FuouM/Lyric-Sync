@@ -102,6 +102,13 @@ describe('importVsq', () => {
     expect(syllables(r)).toEqual([['ka', 0, 0.5, true], ['sa', 0.5, 1.5, true]]);
     expect(r.issues.map((i) => i.kind)).toEqual(adlib.map(() => 'extra'));
   });
+
+  test('a line of vowels after a long rest does not take the held vowel of the line before it', () => {
+    const tail = [0, 1, 2].map((k): N => [9600 + k * 480, 480, 'あ']);
+    const r = imported([...run('さ', 'あ', 'あ'), ...tail], 'sa\na|a|a');
+    expect(syllables(r)).toEqual([['sa', 0, 1.5, true], ['a', 10, 10.5, true], ['a', 10.5, 11, true], ['a', 11, 11.5, true]]);
+    expect(r.issues).toEqual([]);
+  });
   test('a different mora is reported and not pinned; the syllables around it are', () => {
     const r = imported(run('か', 'み', 'た'), 'ka|so|ta');
     expect(syllables(r).map((s) => s[3])).toEqual([true, false, true]);
