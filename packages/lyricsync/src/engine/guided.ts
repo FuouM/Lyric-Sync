@@ -162,6 +162,9 @@ export const GUIDED_DESIGN = {
   gPhone: 0.5,
   gBound: 1,
   gMin: 2,
+  gRate: 0,
+  gPen: 2,
+  gCap: 0.5,
 } as const;
 
 /** The constants of one solve: GUIDED_DESIGN with any overrides (research sweeps). */
@@ -529,7 +532,7 @@ export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: Bounda
       fullBase.map((l, i) => getBoundaryTimes(linePins[i]!.isAnchored ? input.sliced[i]!.base : l)),
       (fullCombined ?? []).map((l, i) => getBoundaryTimes(linePins[i]!.isAnchored ? input.sliced[i]!.combined ?? l : l)),
       ...(D.globalPrior > 1 ? [consensus.map(getBoundaryTimes)] : []),
-    ], pinned, { alignerWeight: D.gAligner, gapFloor: D.gGap, phoneWeight: D.gPhone, boundaryWeight: D.gBound, minVowelSteps: D.gMin });
+    ], pinned, { alignerWeight: D.gAligner, gapFloor: D.gGap, phoneWeight: D.gPhone, boundaryWeight: D.gBound, minVowelSteps: D.gMin, gapPerSec: D.gRate, gapPenalty: D.gPen, alignerCapSec: D.gCap });
     if (times !== null) {
       times.forEach((t, i) => {
         consensus[i] = writeBoundaryTimes(consensus[i]!, t);

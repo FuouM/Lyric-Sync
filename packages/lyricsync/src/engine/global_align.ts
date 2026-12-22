@@ -24,6 +24,8 @@ export const GLOBAL_ALIGN = {
   gapFloor: 0.05,
   /** Cost of a gap inside a line (breath, rest); gaps between lines are free. */
   gapPenalty: 2,
+  /** and per second of such a gap: a line is sung in one go, so a word far from the rest of its line is misplaced. */
+  gapPerSec: 2,
   /** A forced aligner's time for a boundary: score lost at alignerCapSec or further from it (per aligner), growing linearly up to there. */
   alignerWeight: 3,
   alignerCapSec: 0.5,
@@ -42,9 +44,11 @@ const UNKNOWN = -1;
 
 /** The left-to-right state graph. State s may stay in itself (unless `noStay`) or be entered from any of `preds[s]`. */
 interface StateGraph {
-  /** Phone id, GAP, or UNKNOWN (a phone the vocabulary lacks: every frame scores the same). */
+  /** Phone id, GAP, or UNKNOWN (a phone the vocabulary lacks). */
   phone: number[];
   noStay: boolean[];
+  /** A gap between two words of one line. */
+  inLine: boolean[];
   /** Cost of entering the state. */
   cost: number[];
   /** [line, boundary] whose score the state earns when it is entered. */
@@ -60,10 +64,11 @@ interface StateGraph {
 }
 
 function buildGraph(lines: ConsensusLine[], nucleusFor: NucleusResolver, D: GlobalAlignDesign): StateGraph {
-  const g: StateGraph = { phone: [], noStay: [], cost: [], boundary: [], preds: [], syllables: [], owner: [], starts: [], ends: [] };
-  const add = (phone: number, preds: number[], owner: number, extra: { noStay?: boolean; cost?: number; boundary?: [number, number] } = {}): number => {
+  const g: StateGraph = { phone: [], noStay: [], inLine: [], cost: [], boundary: [], preds: [], syllables: [], owner: [], starts: [], ends: [] };
+  const add = (phone: number, preds: number[], owner: number, extra: { noStay?: boolean; inLine?: boolean; cost?: number; boundary?: [number, number] } = {}): number => {
     g.phone.push(phone);
     g.noStay.push(extra.noStay ?? false);
+    g.inLine.push(extra.inLine ?? false);
     g.cost.push(extra.cost ?? 0);
     g.boundary.push(extra.boundary ?? null);
     g.preds.push(preds);
@@ -77,7 +82,7 @@ function buildGraph(lines: ConsensusLine[], nucleusFor: NucleusResolver, D: Glob
     let j = 0;
     line.words.forEach((w, wi) => {
       const n = w.syl && w.syl.length > 0 ? w.syl.length : 1;
-      const gap = add(GAP, exits, -1, { cost: wi === 0 ? 0 : D.gapPenalty });
+      const gap = add(GAP, exits, -1, wi === 0 ? {} : { cost: D.gapPenalty, inLine: true });
       if (g.starts.length === 0) g.starts.push(gap);
       let from = [gap, ...exits];
       for (let si = 0; si < n; si++, j++, flat++) {
@@ -140,7 +145,9 @@ export function globalBoundaryTimes(
     for (let t = 0; t < T; t++) {
       let e = 0;
       for (let k = 0; k < FRAMES_PER_STEP; k++) {
-        const p = phone === UNKNOWN ? 0.1 : data[(t * FRAMES_PER_STEP + k) * vocabSize + id]! / 255;
+        const at = (t * FRAMES_PER_STEP + k) * vocabSize;
+        // An unknown phone is any singing, but never a better place to wait than a gap: otherwise that one syllable swallows whole verses.
+        const p = phone === UNKNOWN ? D.gapFloor * (1 - data[at + silenceId]! / 255) : data[at + id]! / 255;
         e += Math.log(Math.max(p, floor));
       }
       row[t] = D.phoneWeight * e;
@@ -148,7 +155,8 @@ export function globalBoundaryTimes(
     emission.set(phone, row);
     return row;
   };
-  const emissions = g.phone.map(emissionOf);
+  const lineGap = emissionOf(GAP).map((e) => e - D.gapPerSec * stepSec);
+  const emissions = g.phone.map((p, s) => (p === GAP && g.inLine[s] ? lineGap : emissionOf(p)));
 
   // Boundary scores, computed lazily per state: the best of the step's frames.
   const scale = 1 / Math.sqrt(dim);
