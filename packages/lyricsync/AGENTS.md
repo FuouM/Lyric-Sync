@@ -23,6 +23,7 @@ lyricsync review  <ws> [--top 5]
 lyricsync anchor  <ws> --line N [--start S] [--end S] | --boundary N:J=S ... | --import F --level line|word|syllable|flagged [--lines a,b] [--skip-lines a,b] | --clear [--line N] | --list
 lyricsync status  <ws>
 lyricsync run     <ws> <init options> [--anchors-from F --level L] [--out lyrics.json]   # init + prepare + solve
+lyricsync transcribe <song> [--only vocal,piano,bass,drums]   # notes of the stems as JSON and MIDI (docs/transcribe.md); not needed for timing
 ```
 
 | Command | `--json` result |
@@ -32,6 +33,7 @@ lyricsync run     <ws> <init options> [--anchors-from F --level L] [--out lyrics
 | `solve` / `run` | `{out, anchors: {anchoredLines, partialLines, freeLines, pinnedBoundaries}, meanExpectedErrorMs, review: [LineReview]}` |
 | `review` | `{lines: [LineReview]}`, `LineReview = {line, mode: "free"\|"anchored", meanExpectedErrorMs, uncertain: [{boundary, time, expectedErrorMs, anchored, syllable}]}` |
 | `anchor` | `{changed, anchors}`; with `--list`: `{anchors, lines: [{line, text, pins: [[boundary, seconds]]}]}` |
+| `transcribe` | `{out, midi, transcribed, withoutStem, parts: [{part, notes}]}` |
 | `status` | `{dir, language, lines, syllables, prepared, evidenceFresh, anchors, solved}` |
 
 Errors: exit code `1` (or `2` for usage mistakes), a message on stderr, and with `--json` also `{"error": {"message": "..."}}` on stdout. Messages say what to fix; see the table in `docs/workflow.md`.

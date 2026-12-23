@@ -63,6 +63,34 @@
       "size": 135090
     },
     {
+      "path": "packages/lyricsync/models/transkun/score.onnx",
+      "asset": "lyricsync.transkun.score.onnx",
+      "sha256": "4dc16eb61974a79acd0a19594336cf752007a53230f83a7666440349798b6aa6",
+      "size": 58039038,
+      "optional": true
+    },
+    {
+      "path": "packages/lyricsync/models/transkun/attributes.onnx",
+      "asset": "lyricsync.transkun.attributes.onnx",
+      "sha256": "d55b1a2e9c18689a9e8c36309ea1ec96ea2717d57f3a173468f692486f8cc5ce",
+      "size": 3423784,
+      "optional": true
+    },
+    {
+      "path": "packages/lyricsync/models/tsumugi-bass/score.onnx",
+      "asset": "lyricsync.tsumugi-bass.score.onnx",
+      "sha256": "9352ba89ae2a7325d4844de147cf00851ec654e9fb493a6ff9de50d8c5fb806b",
+      "size": 56561648,
+      "optional": true
+    },
+    {
+      "path": "packages/lyricsync/models/tsumugi-bass/attributes.onnx",
+      "asset": "lyricsync.tsumugi-bass.attributes.onnx",
+      "sha256": "deb336f33df69c8010231a716ddc9ebc2c58e824a8a926644cc2ce112f64ce0d",
+      "size": 793218,
+      "optional": true
+    },
+    {
       "path": "packages/lyricsync/models/mecari/mecari_wasm_wrapper.cjs",
       "asset": "lyricsync.mecari.mecari_wasm_wrapper.cjs",
       "sha256": "fbe89a8e06d1f5d9e489d2cc743d406f877d68fb1ed5dcecf58fca666ed03bc9",

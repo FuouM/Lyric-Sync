@@ -4,7 +4,7 @@ Singing-voice lyrics timing to the syllable, with a DAW-style editor to check an
 
 | Package | What it is |
 |---|---|
-| [`packages/lyricsync`](packages/lyricsync/README.md) | Library + CLI: a vocal stem and the lyrics in, word- and syllable-level timings out (free, line-anchored, or refined around the timings you pin). |
+| [`packages/lyricsync`](packages/lyricsync/README.md) | Library + CLI: a vocal stem and the lyrics in, word- and syllable-level timings out (free, line-anchored, or refined around the timings you pin). Also the notes of the vocal, piano, bass and drum stems as [JSON and MIDI](packages/lyricsync/docs/transcribe.md). |
 | [`packages/lyricsync/web`](packages/lyricsync/docs/editor-spec.md) | The editor: timeline, waveform, pitch, syllable clips, Auto-time, New Song wizard. |
 | [`packages/beatsync`](packages/beatsync/README.md) | Beat and downbeat tracking (Beat This!), used for the beat grid. |
 
@@ -12,7 +12,7 @@ Singing-voice lyrics timing to the syllable, with a DAW-style editor to check an
 
 ```bash
 bun install            # also builds packages/beatsync/dist
-bun run fetch-models   # the ONNX models (about 800 MB) from the GitHub release in models.json
+bun run fetch-models   # the ONNX models (about 920 MB) from the GitHub release in models.json
 ```
 
 The model weights are not in git. `models.json` lists each file with its SHA-256 and the release (`repo`, `tag`) it comes from; `fetch-models` skips files that already match. With the release assets in a local folder: `bun run fetch-models --from <dir>`.

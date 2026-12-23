@@ -20,7 +20,7 @@ npm install lyricsync        # Node >= 20 (also runs on Bun)
 - A **clean, isolated vocal stem** (include backing vocals if your lyrics contain them). WAV is read natively; mp3/flac/m4a/ogg need `ffmpeg` on `PATH`.
 - The song's **beats**: either the full mix plus its approximate tempo (`--mix song.wav --bpm 120`; tracked with the `beatsync` package it depends on), or a beats JSON you already have (`--beats beats.json`).
 - English or Japanese (romaji) lyrics. Japanese lyrics in kanji and kana can be converted to romaji in the new-song wizard ("Convert from Japanese text", [Mecari](https://github.com/google/mecari)) or with `japaneseLyricsToRomaji` from the library. Not supported: Chinese, and lyrics in any other language.
-- Disk: the package is large (about 720 MB) because the models ship with it: HuBERT forced aligner (two models), RMVPE, HarmoF0, Swift-F0 and the syllable-boundary model. Their weights are stored in reduced precision at no measurable accuracy cost ([docs/evidence.md](docs/evidence.md#model-file-sizes)). In a source checkout the model weights are not in git: run `bun run fetch-models` at the repository root.
+- Disk: the package is large (about 860 MB) because the models ship with it: HuBERT forced aligner (two models), RMVPE, HarmoF0, Swift-F0, the syllable-boundary model, and the piano and bass note models of `transcribe`. Their weights are stored in reduced precision at no measurable accuracy cost ([docs/evidence.md](docs/evidence.md#model-file-sizes)). In a source checkout the model weights are not in git: run `bun run fetch-models` at the repository root.
 
 ## Quick start
 
@@ -83,18 +83,27 @@ await session.prepare();                                    // the evidence depe
 `lyricsync/song-folder` reads a song folder (the layout the New Song wizard writes). It does not load the models, so other tools (for example the pve video editor) can import it. It needs Bun: `prompt.yaml` is parsed with `Bun.YAML`. The same functions are also in the main entry.
 
 ```ts
-import { readCalibratedLyrics, readFeatures, readSingers, readSongPrompt, readTimingAi, readUst, songFolderPaths } from 'lyricsync/song-folder';
+import { readCalibratedLyrics, readFeatures, readSingers, readSongPrompt, readTimingAi, readTranscription, readUst, songFolderPaths } from 'lyricsync/song-folder';
 
-const prompt = readSongPrompt(dir);      // mixPath, stems { vocal, mainVocal, drums, bass, other }, nearestBpm, firstDownbeat
+const prompt = readSongPrompt(dir);      // mixPath, stems { vocal, mainVocal, drums, bass, piano, other }, nearestBpm, firstDownbeat
 const timing = readTimingAi(dir);        // generated/timing.ai.json: duration, bpm, beat_period, beats, downbeats
 const lyrics = readCalibratedLyrics(dir); // user_input/lyrics.calibrated.json: sections, lines[].words[].syl / sylText
 const ko = readCalibratedLyrics(dir, 'ko'); // the calibration file of singer "ko" (user_input/singers.json)
 const singers = readSingers(dir);        // user_input/singers.json, or null
 const ust = readUst(dir, 'te_0.ust');    // user_input/ust/te_0.ust: tempo, voiceDir, notes[] with absolute ticks
 const features = readFeatures(dir);      // generated/features.json v1 (beatsync features)
+const played = readTranscription(dir);   // generated/transcription.json (lyricsync transcribe), or null
 ```
 
 Each reader checks the file. A missing file gives an error with the full path of the file.
+
+### Notes of the stems
+
+```bash
+lyricsync transcribe <song>       # writes generated/transcription.json and .mid: a pitch per sung syllable, piano, bass and drums
+```
+
+See [docs/transcribe.md](docs/transcribe.md) for loose files, the models, what was measured and the limits.
 
 ### UTAU songs (UST)
 
@@ -153,6 +162,7 @@ The syllable-boundary model (`models/boundary/`) is trained on [GTSinger](https:
 - [docs/workflow.md](docs/workflow.md) is the step-by-step guide; [AGENTS.md](AGENTS.md) is the terse version for automated agents.
 - [docs/refinement.md](docs/refinement.md): the interactive loop, anchor levels, editor round trip.
 - [docs/formats.md](docs/formats.md): every input and output file.
+- [docs/transcribe.md](docs/transcribe.md): the notes of the vocal, piano, bass and drum stems, as JSON and MIDI.
 - [docs/multivocal-ust-workflow.md](docs/multivocal-ust-workflow.md): multi-vocal, synthesizer, and post-DAW chopped alignment workflow.
 - [docs/evidence.md](docs/evidence.md): what `prepare` computes, models, fidelity to the research pipeline.
 - [docs/training.md](docs/training.md): training weights on your own annotated songs.

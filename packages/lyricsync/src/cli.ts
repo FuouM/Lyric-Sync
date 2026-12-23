@@ -19,6 +19,8 @@ import { songMidiNotes } from './midi-song.ts';
 import { backupSongFiles } from './song-backups.ts';
 import { formatVsqIssue, songVsqImport } from './vsq-import.ts';
 import { writeFixedGrid } from './grid-song.ts';
+import { PART_NAMES, readTimedLyrics, transcribe, transcribeSong, writeTranscription, type PartFiles, type PartName } from './transcribe/index.ts';
+import type { Transcription } from './song-folder.ts';
 
 const HELP = `lyricsync - singing-voice lyrics timing (vocal stem + lyrics -> word/syllable lyrics.json)
 
@@ -65,6 +67,11 @@ Commands
   midi <song>    Write the notes of a MIDI file on the song beat grid (generated/timing.ai.json) as JSON: track, channel, program, drum role,
                  pitch, velocity, beat, start, end. --file <mid> --out <file> (required)   [--offset-beats <n>: song beats added to every MIDI beat]
                  [--bpm <n>: time = beat * 60 / n instead of the beat grid]   [--encoding <label>: text encoding of track names, e.g. gbk]
+  transcribe <song>  Write the notes of the song's stems (files.stems of user_input/prompt.yaml: vocal, piano, bass, drums) to
+                 generated/transcription.json and generated/transcription.mid. The vocal gets one note per syllable of the calibrated lyrics.
+                 [--only <vocal,piano,bass,drums>: the other parts in the file stay]
+  transcribe --out <dir>  The same for loose files: --vocal, --piano, --bass, --drums <audio> (at least one)
+                 [--lyrics <lyrics.json with timed syllables>, for the vocal] [--beats <beats.json>: bars and tempo of the MIDI file]
   version
 
 Global options: --json (machine-readable stdout), --device gpu|cpu (where prepare/solve run the models; default gpu, which uses
@@ -104,6 +111,16 @@ function beatSource(values: { mix?: string; beats?: string; bpm?: string; 'first
   if (values.bpm === undefined) throw new UsageError("--mix needs --bpm <n>: the song's approximate tempo (a tight prior: beats are tracked within about +/-12% of it).");
   const firstDownbeat = values['first-downbeat'] === undefined ? undefined : num(values['first-downbeat'], '--first-downbeat');
   return { kind: 'mix', path: path.resolve(values.mix!), targetBpm: num(values.bpm, '--bpm'), firstDownbeat };
+}
+
+/** The beats and downbeats of a JSON file as "beatsync" prints it. */
+function loadBeatGrid(file: string): { beats: number[]; downbeats: number[] } {
+  const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { beats?: unknown; downbeats?: unknown };
+  const list = (v: unknown, name: string): number[] => {
+    if (!Array.isArray(v) || !v.every((t) => typeof t === 'number')) throw new Error(`${file} needs ${name}[] in seconds.`);
+    return v;
+  };
+  return { beats: list(raw.beats, 'beats'), downbeats: list(raw.downbeats ?? [], 'downbeats') };
 }
 
 function language(value: string | undefined): Language {
@@ -183,6 +200,10 @@ async function main(argv: string[]): Promise<number> {
       track: { type: 'string' },
       'time-signatures': { type: 'string' },
       encoding: { type: 'string' },
+      piano: { type: 'string' },
+      bass: { type: 'string' },
+      drums: { type: 'string' },
+      only: { type: 'string' },
     },
   });
   if (values.help) {
@@ -192,7 +213,7 @@ async function main(argv: string[]): Promise<number> {
   const json = values.json === true;
   if (values.device !== undefined && values.device !== 'gpu' && values.device !== 'cpu') throw new UsageError('--device must be gpu or cpu.');
   const device = values.device ?? 'gpu';
-  const dir = positionals[0];
+  const dir = positionals[0] ?? (command === 'transcribe' && values.out !== undefined ? values.out : undefined);
   if (dir === undefined) throw new UsageError(`"${command}" needs a workspace directory.`);
   const say = (m: string): void => void process.stderr.write(`${m}\n`);
   const emit = (data: unknown, text: string): void => void process.stdout.write(json ? `${JSON.stringify(data, null, 2)}\n` : `${text}\n`);
@@ -285,6 +306,31 @@ async function main(argv: string[]): Promise<number> {
       emit(
         { out, notes: doc.notes.length, dropped: doc.dropped, tracks: doc.tracks },
         `Wrote ${out}: ${doc.notes.length} notes, ${doc.dropped} dropped (before beat 0 or after the song end).\n${doc.tracks.map((t) => `  ${t.track} "${t.name}" ch ${t.channels.join(',') || '-'}: ${t.notes} notes${t.programs.length ? ` (${t.programs.map((p) => p.name).join(', ')})` : ''}`).join('\n')}`,
+      );
+      return 0;
+    }
+    case 'transcribe': {
+      const summary = (doc: Transcription): Array<{ part: string; notes: number }> => Object.entries(doc.parts).map(([part, p]) => ({ part, notes: 'hits' in p ? p.hits.length : p.notes.length }));
+      const lines = (doc: Transcription): string => summary(doc).map((p) => `\n  ${p.part}: ${p.notes} ${p.part === 'drums' ? 'hits' : 'notes'}`).join('');
+      if (positionals[0] === undefined) {
+        const files: PartFiles = Object.fromEntries(PART_NAMES.flatMap((p) => (values[p] === undefined ? [] : [[p, [path.resolve(values[p])]]])));
+        if (Object.keys(files).length === 0) throw new UsageError('transcribe --out <dir> needs at least one of --vocal, --piano, --bass and --drums.');
+        const beats = values.beats === undefined ? null : loadBeatGrid(path.resolve(values.beats));
+        const lyrics = values.lyrics === undefined ? null : readTimedLyrics(path.resolve(values.lyrics));
+        const doc = await transcribe(files, { device, onProgress: say, lyrics });
+        const [out, midi] = [path.join(path.resolve(dir), 'transcription.json'), path.join(path.resolve(dir), 'transcription.mid')];
+        writeTranscription(out, midi, doc, beats);
+        emit({ out, midi, parts: summary(doc) }, `Wrote ${out} and ${path.basename(midi)}:${lines(doc)}`);
+        return 0;
+      }
+      if (values.out !== undefined || PART_NAMES.some((p) => values[p] !== undefined)) throw new UsageError('transcribe <song> reads the stems of prompt.yaml and writes to generated/. For loose files leave out the song folder and give --out <dir>.');
+      const song = songFolder(dir);
+      const only = values.only?.split(',').map((p) => p.trim());
+      for (const p of only ?? []) if (!(PART_NAMES as readonly string[]).includes(p)) throw new UsageError(`--only takes ${PART_NAMES.join(', ')}, got "${p}".`);
+      const r = await transcribeSong(song, { device, onProgress: say, only: only as PartName[] | undefined });
+      emit(
+        { out: r.jsonFile, midi: r.midiFile, transcribed: r.done, withoutStem: r.missing, parts: summary(r.doc) },
+        `Wrote ${r.jsonFile} and ${path.basename(r.midiFile)}:${lines(r.doc)}${r.missing.length ? `\nNo stem in prompt.yaml for: ${r.missing.join(', ')}.` : ''}`,
       );
       return 0;
     }
