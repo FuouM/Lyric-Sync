@@ -230,6 +230,32 @@ A MIDI tick is a musical position. Song beat = tick / division + offset. The MID
 - `beat` and `endBeat` are song beats. `start` and `end` are seconds. All four are rounded to 1e-6.
 - Notes are sorted by `start`, then track, then pitch.
 
+## Transcription (`lyricsync transcribe <song>`)
+
+`generated/transcription.json` holds the notes of the stems. What reads them and how far to trust them: [transcribe.md](transcribe.md). `readTranscription(dir)` of `lyricsync/song-folder` reads and checks the file.
+
+```json
+{ "v": 1,
+  "parts": {
+    "vocal": { "source": ["lead.wav"], "method": "rmvpe, one note per syllable",
+               "notes": [{ "line": 0, "word": 1, "syllable": 0, "text": "ko", "start": 12.3, "end": 12.61, "pitch": 64, "confidence": 0.94, "velocity": 0.81 }] },
+    "piano": { "source": ["piano.wav"], "method": "transkun 2.0",
+               "notes": [{ "start": 0.7241, "end": 1.0312, "pitch": 69, "velocity": 0.55 }],
+               "pedals": [{ "pedal": "sustain", "start": 0.7, "end": 1.9 }] },
+    "bass": { "source": ["bass.wav"], "method": "tsumugi bass_v2", "notes": [] },
+    "drums": { "source": ["drums.wav"], "method": "band levels", "hits": [{ "time": 7.2731, "drum": "kick", "velocity": 0.88 }] }
+  } }
+```
+
+- Times are seconds of the song. `pitch` is a MIDI key (60 = C4). `velocity` is 0 to 1. A part that was not transcribed is absent.
+- `line` is the `i` of the lyric line, `word` the index in the line, `syllable` the index in the word. Without lyrics these and `text` are absent. A syllable without a pitch has no note.
+- `confidence` is the share of the syllable whose measured pitch is within a semitone of `pitch`.
+- `pedal` is `sustain` or `soft`. `drum` is `kick`, `snare`, `ghost`, `hat` or `crash`.
+
+`generated/transcription.mid` has the same notes: a tempo track and a track per part, with the syllables as lyric events, the pedals as controllers 64 and 67, and the drums on channel 10 with General MIDI keys (ghost notes are soft snares). It starts at 0 s of the song. Its tempo map follows the beats and downbeats of `generated/timing.ai.json`, so the notes keep their times and line up with the bars of a DAW. Without beats it is at 120 BPM.
+
+`writeMidi(tracks, grid)` of `lyricsync/formats` writes such a file from any notes in seconds.
+
 ## Placed notes (`generated/notes.json`)
 
 `lyricsync notes <song>` writes this file. It lists every sung UST note that a placed clip plays, for the video.

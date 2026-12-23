@@ -15,6 +15,7 @@
 //   <dir>/user_input/placements.json         the clips of each rendered vocal track on the beat grid (lyrics editor)
 //   <dir>/generated/lyrics.json              the last free solve
 //   <dir>/generated/notes.json               every placed UST note on the song grid (lyricsync notes)
+//   <dir>/generated/transcription.json, .mid  the notes of the vocal, piano, bass and drum stems (lyricsync transcribe)
 //   <dir>/lyricsync/                         the lyricsync workspace (evidence cache, anchors, results)
 // This module imports only node:fs, node:path, the guards and the browser-safe parsers, so other tools can import it without the models
 // (subpath export "lyricsync/song-folder"). prompt.yaml is parsed with Bun.YAML, so the prompt readers need Bun.
@@ -27,6 +28,7 @@ import { parseUst, type Ust } from './formats/ust.ts';
 import { isNumber, isRecord } from './guards.ts';
 import { parsePlacements, parseRenderIndex, type Placements, type RenderIndex } from './placements.ts';
 import { calibratedFileFor, parseSingers, type Singers } from './singers.ts';
+import { parseTranscription, type Transcription } from './transcribe/types.ts';
 import type { Language } from './types.ts';
 import { parseUstMap, type UstMap } from './ust-import.ts';
 
@@ -44,6 +46,7 @@ export { placedNotes } from './placed-notes.ts';
 export type { UstImportFile, UstImportGrid, UstImportInput, UstMap, UstMapEntry, UstMapIssue, UstMapSection } from './ust-import.ts';
 export { checkUstMap, formatUstMapIssue, importUst, mapSections, parseUstMap } from './ust-import.ts';
 export type { FeaturesDocument } from 'beatsync';
+export type { BassPart, DrumHit, DrumKind, DrumsPart, PedalSpan, PianoPart, TranscribedNote, Transcription, VocalNote, VocalPart } from './transcribe/types.ts';
 
 /** A valid song id (also the folder name). */
 export const SONG_ID_RE = /^[a-z0-9][a-z0-9_-]*$/;
@@ -71,6 +74,8 @@ export interface SongFolderPaths {
   ustDir: string;
   ustMapFile: string;
   notesFile: string;
+  transcriptionFile: string;
+  transcriptionMidiFile: string;
 }
 
 /** Stem files from prompt.yaml, as absolute paths. A key without stems is an empty array. */
@@ -81,6 +86,8 @@ export interface SongStems {
   mainVocal: string | null;
   drums: string[];
   bass: string[];
+  /** Read by `lyricsync transcribe` only. */
+  piano: string[];
   other: string[];
 }
 
@@ -212,6 +219,8 @@ export function songFolderPaths(dir: string): SongFolderPaths {
     ustDir: path.join(userInputDir, 'ust'),
     ustMapFile: path.join(userInputDir, 'ust.map.json'),
     notesFile: path.join(generatedDir, 'notes.json'),
+    transcriptionFile: path.join(generatedDir, 'transcription.json'),
+    transcriptionMidiFile: path.join(generatedDir, 'transcription.mid'),
   };
 }
 
@@ -346,6 +355,7 @@ export function readSongPrompt(dir: string): SongPrompt {
       mainVocal,
       drums: stemList(stems.drums, 'drums', promptFile).map(inStems),
       bass: stemList(stems.bass, 'bass', promptFile).map(inStems),
+      piano: stemList(stems.piano, 'piano', promptFile).map(inStems),
       other: stemList(stems.other, 'other', promptFile).map(inStems),
     },
     nearestBpm: isNumber(prompt.nearest_bpm) ? prompt.nearest_bpm : null,
@@ -423,6 +433,13 @@ export function readFeatures(dir: string): FeaturesDocument {
   }
   // Every field was checked above.
   return raw as unknown as FeaturesDocument;
+}
+
+/** Reads and checks generated/transcription.json of the song folder `dir` (lyricsync transcribe). Null when the file is absent. */
+export function readTranscription(dir: string): Transcription | null {
+  const file = songFolderPaths(dir).transcriptionFile;
+  if (!fs.existsSync(file)) return null;
+  return parseTranscription(readJsonFile(file, 'Transcription'));
 }
 
 /** The mix and tempo hints of song `id`. The mix must exist. */
