@@ -1,5 +1,5 @@
 // packages/lyricsync/web/src/components/TimelineCanvas.tsx
-// Multi-track NLE-style timeline: track headers, ruler (time + bars), section markers, mix and vocal waveforms with pitch,
+// Multi-track NLE-style timeline: track headers, ruler (time + bars), section markers, mix and vocal waveforms (or spectrograms) with pitch,
 // vocal lanes (clips of rendered vocal tracks: drag a clip on the beat grid, cut it with the razor), lyric clips with editable syllable
 // edges, the other singers' lyrics (faint, read-only), overview scrollbar.
 import { createEffect, createMemo, createSignal, For, Index, onCleanup, onMount, Show } from "solid-js";
@@ -9,6 +9,7 @@ import { isSylPinned, type CalibrationDoc } from "../../../src/calibration-doc";
 import { floorIndex, rollPartner, sameSyl, type SylRef } from "../lib/doc-edit";
 import type { TempoMap } from "../lib/tempo-grid";
 import type { TrackMix } from "../lib/audio-player";
+import { spectrogramY, type Spectrogram } from "../lib/spectrogram";
 import { anchorTick, atBeatForTick, laneSnapMode, snapClipTime, type SnapResult } from "../lib/lanes";
 
 export type MonitorTrack = "vocal" | "mix";
@@ -48,6 +49,8 @@ export interface TimelineLane {
   clips: TimelineClip[];
   /** Peaks of the whole wav; index 0 is wav sample 0. */
   peaks?: Float32Array;
+  /** Spectrogram of the whole wav, drawn instead of the peaks when set. */
+  spectrogram?: Spectrogram;
   mix: TrackMix;
   audible: boolean;
   /** The first clip warning, or null. */
@@ -80,6 +83,11 @@ export interface TimelineCanvasProps {
   vocalPeaks?: Float32Array;
   /** Peaks per second of both peak arrays. */
   peaksPerSec: number;
+  /** Drawn instead of the peaks when set. */
+  mixSpectrogram?: Spectrogram;
+  vocalSpectrogram?: Spectrogram;
+  showSpectrogram: boolean;
+  onToggleSpectrogram: () => void;
   /** f0 in Hz at 100 fps. */
   pitchContour?: number[];
   showPitch: boolean;
@@ -170,6 +178,8 @@ const RAZOR_COLOR = "#ff4d6d";
 /** The top strip of the ruler holds the bar lines you can drag. */
 const BAR_GRIP_H = 12;
 const PITCH_FPS = 100;
+/** Space above and below the spectrogram of the mix and the vocal stem. */
+const SPEC_PAD = 2;
 
 interface Lane {
   id: "ruler" | "tempo" | "markers" | "mix" | "vocal" | "renders" | "lyrics" | "faint" | "lines";
@@ -231,6 +241,21 @@ function readPalette(): TlPalette {
 }
 
 let C: TlPalette;
+
+const rgbCache = new Map<string, [number, number, number]>();
+/** Red, green and blue of any CSS color, as the canvas paints it. */
+function colorRgb(color: string): [number, number, number] {
+  let rgb = rgbCache.get(color);
+  if (!rgb) {
+    const ctx = new OffscreenCanvas(1, 1).getContext("2d")!;
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, 1, 1);
+    const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+    rgb = [r!, g!, b!];
+    rgbCache.set(color, rgb);
+  }
+  return rgb;
+}
 
 export function TimelineCanvas(props: TimelineCanvasProps) {
   let container!: HTMLDivElement;
@@ -525,8 +550,8 @@ export function TimelineCanvas(props: TimelineCanvasProps) {
     drawRuler(ctx, W, lanes.ruler, downs);
     drawMarkers(ctx, W, lanes.markers);
     drawTempo(ctx, W, lanes.tempo);
-    drawWave(ctx, lanes.mix, props.mixPeaks, C.waveMix, props.audible.mix);
-    drawWave(ctx, lanes.vocal, props.vocalPeaks, C.waveVocal, props.audible.vocal);
+    drawAudio(ctx, lanes.mix, props.mixPeaks, props.mixSpectrogram, C.waveMix, props.audible.mix);
+    drawAudio(ctx, lanes.vocal, props.vocalPeaks, props.vocalSpectrogram, C.waveVocal, props.audible.vocal);
     drawVocalLanes(ctx, W, false);
     if (props.showPitch) drawPitch(ctx, lanes.vocal);
     drawLyrics(ctx, lanes.lyrics);
@@ -765,9 +790,80 @@ export function TimelineCanvas(props: TimelineCanvasProps) {
     });
   };
 
-  const drawWave = (ctx: CanvasRenderingContext2D, lane: Lane, peaks: Float32Array | undefined, color: string, active: boolean) => {
-    if (!peaks || peaks.length === 0) return;
-    drawPeaks(ctx, lane.y + lane.h / 2, lane.h / 2 - 3, peaks, 0, color, active ? 0.95 : 0.45, 0, canvasW());
+  /** The mix or the vocal stem: its spectrogram when there is one, else its waveform. */
+  const drawAudio = (
+    ctx: CanvasRenderingContext2D,
+    lane: Lane,
+    peaks: Float32Array | undefined,
+    spec: Spectrogram | undefined,
+    color: string,
+    active: boolean
+  ) => {
+    if (spec) drawSpectrogram(ctx, lane.y + SPEC_PAD, lane.h - 2 * SPEC_PAD, spec, 0, color, active ? 1 : 0.65, 0, canvasW());
+    else if (peaks && peaks.length > 0) drawPeaks(ctx, lane.y + lane.h / 2, lane.h / 2 - 3, peaks, 0, color, active ? 0.95 : 0.45, 0, canvasW());
+  };
+
+  let specCanvas: HTMLCanvasElement | null = null;
+  /**
+   * A spectrogram whose first frame is at song time `t0`, in the box (`top`, `h`) between canvas x `xFrom` and `xTo`. Louder is more
+   * opaque in `color`, so it keeps the track's colour on every theme and the grid shows through. Zoomed out, a pixel column takes the
+   * loudest of its frames (like the peaks); zoomed in, the frames are scaled up smoothly.
+   */
+  const drawSpectrogram = (
+    ctx: CanvasRenderingContext2D,
+    top: number,
+    h: number,
+    spec: Spectrogram,
+    t0: number,
+    color: string,
+    alpha: number,
+    xFrom: number,
+    xTo: number
+  ) => {
+    const { data, frames, bands, fps } = spec;
+    const x0 = Math.max(0, Math.floor(xFrom));
+    const x1 = Math.min(canvasW(), Math.ceil(xTo));
+    if (x1 <= x0 || h <= 0) return;
+    const perPx = (vDur() / canvasW()) * fps;
+    // One image column per pixel, or per frame (with one spare frame on both sides) when a frame is wider than a pixel.
+    const byPx = perPx >= 1;
+    const f0 = (xToT(x0) - t0) * fps;
+    const first = byPx ? f0 : Math.floor(f0) - 1;
+    const perCol = byPx ? perPx : 1;
+    const cols = byPx ? x1 - x0 : Math.ceil((x1 - x0) * perPx) + 3;
+
+    specCanvas ??= document.createElement("canvas");
+    specCanvas.width = cols;
+    specCanvas.height = bands;
+    const sctx = specCanvas.getContext("2d", { willReadFrequently: true });
+    if (!sctx) return;
+    const [r, g, b] = colorRgb(color);
+    const img = sctx.createImageData(cols, bands);
+    const px = img.data;
+    for (let c = 0; c < cols; c++) {
+      const from = Math.max(0, Math.floor(first + c * perCol));
+      const to = Math.min(frames, Math.max(Math.floor(first + c * perCol) + 1, Math.floor(first + (c + 1) * perCol)));
+      for (let band = 0; band < bands; band++) {
+        let v = 0;
+        for (let i = from * bands + band; i < to * bands; i += bands) if (data[i]! > v) v = data[i]!;
+        const o = ((bands - 1 - band) * cols + c) * 4;
+        px[o] = r;
+        px[o + 1] = g;
+        px[o + 2] = b;
+        // Squared: the quiet cells step back, so the harmonics stand out.
+        px[o + 3] = (v * v) / 255;
+      }
+    }
+    sctx.putImageData(img, 0, 0);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(xFrom, top, xTo - xFrom, h);
+    ctx.clip();
+    ctx.globalAlpha = alpha;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(specCanvas, byPx ? x0 : tToX(t0 + first / fps), top, byPx ? cols : cols / perPx, h);
+    ctx.restore();
   };
 
   /** Peaks whose first value is at song time `t0`, centred on `mid`, between canvas x `xFrom` and `xTo`. */
@@ -836,7 +932,10 @@ export function TimelineCanvas(props: TimelineCanvasProps) {
         if (parked) ctx.setLineDash([4, 3]);
         ctx.stroke();
         ctx.setLineDash([]);
-        if (lane.peaks) {
+        if (lane.spectrogram) {
+          // In the text colour: the clip's own colour would not stand out from its tint.
+          drawSpectrogram(ctx, top + 1, h - 2, lane.spectrogram, span.start - clip.offset, C.rulerText, alpha, x1 + 1, Math.min(W, x2 - 1));
+        } else if (lane.peaks) {
           const color = parked ? C.rulerText : `hsl(${hue}, ${sat + 15}%, 62%)`;
           drawPeaks(ctx, top + 8 + (h - 8) / 2, (h - 8) / 2 - 1, lane.peaks, span.start - clip.offset, color, alpha * 0.9, x1 + 1, Math.min(W, x2 - 1));
         }
@@ -872,6 +971,10 @@ export function TimelineCanvas(props: TimelineCanvasProps) {
     if (!f0 || !range) return;
     const a = Math.max(0, Math.floor(vStart() * PITCH_FPS));
     const b = Math.min(f0.length, Math.ceil((vStart() + vDur()) * PITCH_FPS) + 1);
+    // Over the spectrogram the contour uses its frequency axis, so it runs along the sung fundamental; over the waveform it fills the lane.
+    const pitchY = props.vocalSpectrogram
+      ? (hz: number) => lane.y + SPEC_PAD + (1 - spectrogramY(hz)) * (lane.h - 2 * SPEC_PAD)
+      : (hz: number) => lane.y + lane.h - 4 - Math.max(0, Math.min(1, (Math.log2(hz) - range.lo) / (range.hi - range.lo))) * (lane.h - 8);
     ctx.strokeStyle = C.pitch;
     ctx.lineWidth = 2;
     ctx.lineJoin = "round";
@@ -883,8 +986,7 @@ export function TimelineCanvas(props: TimelineCanvasProps) {
         pen = false;
         continue;
       }
-      const n = (Math.log2(hz) - range.lo) / (range.hi - range.lo);
-      const y = lane.y + lane.h - 4 - Math.max(0, Math.min(1, n)) * (lane.h - 8);
+      const y = pitchY(hz);
       const x = tToX(f / PITCH_FPS);
       if (pen) ctx.lineTo(x, y);
       else ctx.moveTo(x, y);
@@ -1075,6 +1177,7 @@ export function TimelineCanvas(props: TimelineCanvasProps) {
   // Scene data: anything that changes the painted lanes (not the playhead or the scroll, which only move the blit).
   createEffect(() => {
     void [palette(), props.doc, props.viewDuration, props.beats, props.downbeats, props.bar1Index, props.mixPeaks, props.vocalPeaks,
+      props.mixSpectrogram, props.vocalSpectrogram,
       props.peaksPerSec, props.pitchContour, props.showPitch, props.selectedSyl, props.hotspots, props.audible, props.duration, props.tempo,
       props.lanes, props.faint, laneScroll(), size()];
     sceneDirty = true;
@@ -1443,6 +1546,16 @@ export function TimelineCanvas(props: TimelineCanvasProps) {
       <div class="daw-track-headers" style={{ width: `${HEADER_W}px` }}>
         <div class="daw-track-header daw-ruler-header" style={{ top: "0px", height: `${RULER_H}px` }}>
           <span class="daw-track-title">Bars · Time</span>
+          <div class="daw-track-tools">
+            <button
+              class="win-button ds-btn-icon"
+              classList={{ active: props.showSpectrogram }}
+              title="Show spectrograms instead of waveforms"
+              onClick={() => props.onToggleSpectrogram()}
+            >
+              <i class="bi bi-soundwave" />
+            </button>
+          </div>
         </div>
         <Header lane={layout().lanes.tempo} title="Tempo" icon="speedometer2">
           <button class="win-button ds-btn-icon" title="Add tempo change at playhead (T)" disabled={!props.tempo || props.tempoBusy} onClick={() => props.onAddTempo()}>
