@@ -15,7 +15,7 @@ export function pitchNames(key: Key | undefined): string[] {
   return FLATS.map((name, pc) => (key.mode === 'minor' && [4, 11].includes((pc - key.tonic + 12) % 12) ? SHARPS[pc]! : name));
 }
 
-const DRUM_LETTERS: Record<DrumKind, string> = { kick: 'K', snare: 'S', ghost: 'g', hat: 'h', crash: 'C' };
+const DRUM_LETTERS: Record<DrumKind, string> = { kick: 'K', snare: 'S', ghost: 'g', tom: 'T', hat: 'h', crash: 'C', cymbal: 'C' };
 
 /** 1, 2.5, 3.33 */
 const num = (v: number): string => String(Math.round(v * 100) / 100);
@@ -102,7 +102,7 @@ const LEGEND: Record<Column, string> = {
   lyric: 'lyric: a syllable per vocal note, in the same order. ~ and - have none. A syllable in (brackets) has no note. "-" joins the syllables of a word, "/" starts a lyric line.',
   piano: 'piano: the top note of each stroke. C5+2 = two more notes under it.',
   bass: 'bass: written like the vocal. D2 x8/0.5 = eight times, one every 0.5 beat.',
-  drums: 'drums: a group per beat, four places in each (three in a bar of triplets). K kick, S snare, g ghost note, h hat, C crash, [KC] together, . nothing.',
+  drums: 'drums: a group per beat, four places in each (three in a bar of triplets). K kick, S snare, g ghost note, T tom, h hat, C crash or ride, [KC] together, . nothing.',
 };
 
 const TIMED_LYRIC = 'lyric: "2.5 la" = the syllable starts at beat 2.5. "-la" goes on with the word before it, "/la" starts a lyric line.';

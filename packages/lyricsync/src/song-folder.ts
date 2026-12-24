@@ -46,7 +46,7 @@ export { placedNotes } from './placed-notes.ts';
 export type { UstImportFile, UstImportGrid, UstImportInput, UstMap, UstMapEntry, UstMapIssue, UstMapSection } from './ust-import.ts';
 export { checkUstMap, formatUstMapIssue, importUst, mapSections, parseUstMap } from './ust-import.ts';
 export type { FeaturesDocument } from 'beatsync';
-export type { BassPart, DrumHit, DrumKind, DrumsPart, PedalSpan, PianoPart, TranscribedNote, Transcription, VocalNote, VocalPart } from './transcribe/types.ts';
+export type { BassPart, DrumHit, DrumKind, DrumMethod, DrumsPart, PedalSpan, PianoPart, TranscribedNote, Transcription, VocalNote, VocalPart } from './transcribe/types.ts';
 
 /** A valid song id (also the folder name). */
 export const SONG_ID_RE = /^[a-z0-9][a-z0-9_-]*$/;

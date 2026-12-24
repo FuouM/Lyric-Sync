@@ -28,9 +28,13 @@ export interface PedalSpan {
   end: number;
 }
 
-/** `ghost` is a soft snare stroke. */
-export type DrumKind = 'kick' | 'snare' | 'ghost' | 'hat' | 'crash';
-export const DRUM_KINDS: readonly DrumKind[] = ['kick', 'snare', 'ghost', 'hat', 'crash'];
+/** What reads the drums: the network ADTOF (non-commercial weights), or the rules on band levels (no model). See drums.ts. */
+export type DrumMethod = 'adtof' | 'bands';
+export const DRUM_METHODS: readonly DrumMethod[] = ['adtof', 'bands'];
+
+/** `ghost` is a soft snare stroke. `ghost` and `crash` come from the rules only, `tom` and `cymbal` (a crash or a ride) from ADTOF only. */
+export type DrumKind = 'kick' | 'snare' | 'ghost' | 'tom' | 'hat' | 'crash' | 'cymbal';
+export const DRUM_KINDS: readonly DrumKind[] = ['kick', 'snare', 'ghost', 'tom', 'hat', 'crash', 'cymbal'];
 
 export interface DrumHit {
   time: number;

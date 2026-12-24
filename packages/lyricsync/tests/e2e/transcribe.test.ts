@@ -7,9 +7,10 @@ import * as path from 'node:path';
 import { gpuExecutionProvider } from 'beatsync';
 import { packageRoot } from '../../src/paths.ts';
 import { transcribeBass } from '../../src/transcribe/bass.ts';
+import { transcribeDrums } from '../../src/transcribe/drums.ts';
 import { transcribePiano } from '../../src/transcribe/piano.ts';
 
-const has = (dir: string): boolean => fs.existsSync(path.join(packageRoot(), 'models', dir, 'score.onnx'));
+const has = (dir: string, file = 'score.onnx'): boolean => fs.existsSync(path.join(packageRoot(), 'models', dir, file));
 
 /** One tone every 0.5 s, with eight harmonics. */
 function plucks(keys: readonly number[], sampleRate: number) {
@@ -30,6 +31,31 @@ function check(notes: ReadonlyArray<{ start: number; pitch: number }>, keys: rea
   const found = keys.filter((key, n) => notes.some((x) => x.pitch === key && Math.abs(x.start - (0.5 + n * 0.5)) < 0.05));
   expect(found).toEqual([...keys]);
 }
+
+test.skipIf(!has('adtof', 'adtof.onnx'))('drums: kicks and hats in turn, at any volume, and silence', async () => {
+  const rate = 44100;
+  const x = new Float32Array(6 * rate);
+  let seed = 7;
+  let low = 0;
+  for (let beat = 0; beat < 10; beat++) {
+    const from = Math.round((0.5 + beat / 2) * rate);
+    for (let i = 0; i < 0.3 * rate; i++) {
+      const t = i / rate;
+      seed = (seed * 16807) % 2147483647;
+      const noise = seed / 1073741824 - 1;
+      low += 0.6 * (noise - low);
+      // a kick falls to 50 Hz and has a click: ADTOF does not take a bare low tone for one
+      x[from + i] = beat % 2 ? 0.25 * Math.exp(-t / 0.02) * (noise - low) : 0.8 * Math.exp(-t / 0.08) * Math.sin(2 * Math.PI * (50 * t + 3 * (1 - Math.exp(-t / 0.03)))) + 0.3 * Math.exp(-t / 0.004) * low;
+    }
+  }
+  const hits = await transcribeDrums(x);
+  for (const [drum, first] of [['kick', 0], ['hat', 1]] as const) {
+    const found = Array.from({ length: 5 }, (_, i) => 0.5 + (first + 2 * i) / 2).filter((at) => hits.some((h) => h.drum === drum && Math.abs(h.time - at) < 0.03));
+    expect(found.length).toBe(5);
+  }
+  expect((await transcribeDrums(x.map((v) => v * 0.1))).map((h) => [h.time, h.drum])).toEqual(hits.map((h) => [h.time, h.drum]));
+  expect(await transcribeDrums(new Float32Array(rate))).toEqual([]);
+});
 
 // Each device on its own: a GPU provider can refuse an operator that the CPU takes.
 const DEVICES = gpuExecutionProvider() ? (['cpu', 'gpu'] as const) : (['cpu'] as const);

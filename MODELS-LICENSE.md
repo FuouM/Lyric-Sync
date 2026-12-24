@@ -14,14 +14,16 @@ The code in this repository is Apache-2.0 ([LICENSE](LICENSE)). The model files 
 | `packages/lyricsync/models/mecari/` (optional: the wizard's "Convert from Japanese text") | [Mecari](https://github.com/google/mecari) (Google): its WebAssembly build, built unmodified from source by this repository's CI, and its `mecari_prons` model from Mecari's release | Apache-2.0 ([copy](packages/lyricsync/models/mecari/LICENSE)) |
 | `packages/lyricsync/models/transkun/` (optional: `lyricsync transcribe`, piano) | [Transkun](https://github.com/Yujia-Yan/Transkun) 2.0 (Yujia Yan, Zhiyao Duan), its released weights exported to ONNX | MIT ([copy](packages/lyricsync/models/transkun/LICENSE)) |
 | `packages/lyricsync/models/tsumugi-bass/` (optional: `lyricsync transcribe`, bass) | [tsumugi](https://github.com/anime-song/tsumugi) `bass_v2` (anime-song), [weights](https://huggingface.co/anime-song/instrument_agnostic_amt) exported to ONNX | MIT ([copy](packages/lyricsync/models/tsumugi-bass/LICENSE)) |
+| `packages/lyricsync/models/adtof/` (optional: `lyricsync transcribe`, drums) | [ADTOF](https://github.com/MZehren/ADTOF) (Mickaël Zehren, Marco Alunno, Paolo Bientinesi), its released weights as converted by [ADTOF-pytorch](https://github.com/xavriley/ADTOF-pytorch), exported to ONNX | **CC BY-NC-SA 4.0** |
 | `ds_cmudict-07b.txt`, `japanese_dict_full.txt` (in `hubert-*`) | HubertFA's dictionaries; the English one is derived from the CMU Pronouncing Dictionary (BSD-style) | as their sources |
 
-**Non-commercial models.** `boundary/` and `hubert-combined/` are CC BY-NC-SA 4.0: no commercial use, credit the sources, and models derived from them carry the same license. `prepare` runs both for every song, whatever the solve method, so lyricsync as distributed with these models is for non-commercial use. beatsync uses only MIT-licensed files.
+**Non-commercial models.** `boundary/` and `hubert-combined/` are CC BY-NC-SA 4.0: no commercial use, credit the sources, and models derived from them carry the same license. `prepare` runs both for every song, whatever the solve method, so lyricsync as distributed with these models is for non-commercial use. `adtof/` has the same license, and only the drums of `transcribe` use it: `--drum-method bands` reads them without a model. beatsync uses only MIT-licensed files.
 
 ## Credits
 
 - Mecari: Copyright Google LLC, licensed under the Apache License 2.0. It has no NOTICE file; the release assets are its unmodified build output and model.
 - Transkun: Yujia Yan and Zhiyao Duan, "Scoring Time Intervals using Non-Hierarchical Transformer for Automatic Piano Transcription", ISMIR 2024.
+- ADTOF: M. Zehren, M. Alunno and P. Bientinesi, "High-Quality and Reproducible Automatic Drum Transcription from Crowdsourced Data", Signals 2023, 4, 768-787.
 - GTSinger: Yu Zhang et al., "GTSinger: A Global Multi-Technique Singing Corpus with Realistic Music Scores for All Singing Tasks", NeurIPS 2024 Datasets and Benchmarks.
 - HubertFA-combined: please cite Silas Antonisen and Iván López-Espejo, "Synthesizing Ground Truth Phoneme Boundaries with SynthGT: A Synthetically Generated Solo-Singing Corpus" (see the model card).
 - mHuBERT-147: utter-project (NAVER LABS Europe, Horizon Europe UTTER project).
