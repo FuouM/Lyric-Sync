@@ -105,6 +105,14 @@ lyricsync transcribe <song>       # writes generated/transcription.json and .mid
 
 See [docs/transcribe.md](docs/transcribe.md) for loose files, the models, what was measured and the limits.
 
+### The song as text
+
+```bash
+lyricsync sheet <song>            # prints a line per bar: chords, vocal notes and lyric, piano, bass, drums, loudness
+```
+
+For a reader that cannot hear the song, such as an AI agent. The chords and the key are worked out from the transcribed notes. See [docs/sheet.md](docs/sheet.md).
+
 ### UTAU songs (UST)
 
 A song with rendered UST vocal tracks (`generated/renders/`, `user_input/placements.json`, `user_input/ust/`) has two more commands. The song folder is the argument:
@@ -163,6 +171,7 @@ The syllable-boundary model (`models/boundary/`) is trained on [GTSinger](https:
 - [docs/refinement.md](docs/refinement.md): the interactive loop, anchor levels, editor round trip.
 - [docs/formats.md](docs/formats.md): every input and output file.
 - [docs/transcribe.md](docs/transcribe.md): the notes of the vocal, piano, bass and drum stems, as JSON and MIDI.
+- [docs/sheet.md](docs/sheet.md): the song as text, a line per bar, with chords and key.
 - [docs/multivocal-ust-workflow.md](docs/multivocal-ust-workflow.md): multi-vocal, synthesizer, and post-DAW chopped alignment workflow.
 - [docs/evidence.md](docs/evidence.md): what `prepare` computes, models, fidelity to the research pipeline.
 - [docs/training.md](docs/training.md): training weights on your own annotated songs.

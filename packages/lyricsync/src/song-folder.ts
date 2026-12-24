@@ -403,6 +403,20 @@ export function readCalibratedLyrics(dir: string, singerId?: string): Calibratio
   return parseCalibrationDoc(readJsonFile(file, 'Calibrated lyrics'));
 }
 
+/** Reads and checks lyrics with timed syllables: a lyrics.calibrated.json, or the lyrics.json of a solve. */
+export function readTimedLyrics(file: string): CalibrationDoc {
+  const raw = readJsonFile(file, 'Timed lyrics');
+  // A solved lyrics.json has no sections until someone adds them.
+  return parseCalibrationDoc(isRecord(raw) && !('sections' in raw) ? { ...raw, sections: [] } : raw);
+}
+
+/** The lead's timed syllables: the calibrated lyrics, or the last solve (generated/lyrics.json). Null when the song has neither. */
+export function readLeadLyrics(dir: string): CalibrationDoc | null {
+  const { calibratedFile, generatedLyricsFile } = songFolderPaths(dir);
+  const file = [calibratedFile, generatedLyricsFile].find((f) => fs.existsSync(f));
+  return file === undefined ? null : readTimedLyrics(file);
+}
+
 const MIX_ENVELOPES = ['rms', 'low', 'mid', 'high'] as const;
 const FEATURE_KEY_RE = /^[a-z][a-z0-9_]*$/;
 

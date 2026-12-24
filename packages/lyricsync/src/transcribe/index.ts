@@ -4,9 +4,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { InferenceDevice } from 'beatsync';
-import { parseCalibrationDoc, type CalibrationDoc } from '../calibration-doc.ts';
+import type { CalibrationDoc } from '../calibration-doc.ts';
 import { writeMidi, type MidiOutGrid, type MidiOutTrack } from '../formats/midi-write.ts';
-import { readCalibratedLyrics, readSongPrompt, readTimingAi, readTranscription, songFolderPaths } from '../song-folder.ts';
+import { readLeadLyrics, readSongPrompt, readTimingAi, readTranscription, songFolderPaths } from '../song-folder.ts';
 import { loadStereo, monoOf } from './audio.ts';
 import { BASS_SAMPLE_RATE, transcribeBass } from './bass.ts';
 import { DRUMS_SAMPLE_RATE, transcribeDrums } from './drums.ts';
@@ -88,13 +88,6 @@ export function transcriptionMidi(doc: Transcription, grid: MidiOutGrid | null =
   return writeMidi(tracks, grid);
 }
 
-/** Lyrics with timed syllables from a file: lyrics.calibrated.json, or the lyrics.json of a solve. */
-export function readTimedLyrics(file: string): CalibrationDoc {
-  const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
-  // A solved lyrics.json has no sections until someone adds them.
-  return parseCalibrationDoc(typeof raw === 'object' && raw !== null && !('sections' in raw) ? { ...raw, sections: [] } : raw);
-}
-
 /** Writes `<dir>/<name>.json` and `<dir>/<name>.mid`. */
 export function writeTranscription(jsonFile: string, midiFile: string, doc: Transcription, grid: MidiOutGrid | null): void {
   fs.mkdirSync(path.dirname(jsonFile), { recursive: true });
@@ -132,7 +125,7 @@ export async function transcribeSong(dir: string, options: Omit<TranscribeOption
   const missing = wanted.filter((p) => all[p].length === 0);
   const done = PART_NAMES.filter((p) => wanted.includes(p) && all[p].length > 0);
   if (done.length === 0) throw new Error(`${paths.promptFile} names no stem for ${wanted.join(', ')} (files.stems).`);
-  const lyrics = fs.existsSync(paths.calibratedFile) ? readCalibratedLyrics(dir) : fs.existsSync(paths.generatedLyricsFile) ? readTimedLyrics(paths.generatedLyricsFile) : null;
+  const lyrics = readLeadLyrics(dir);
   const before = readTranscription(dir);
   const timing = fs.existsSync(paths.timingFile) ? readTimingAi(dir) : null;
   const now = await transcribe(Object.fromEntries(done.map((p) => [p, all[p]])), { ...options, lyrics });

@@ -67,6 +67,9 @@ export { isSylPinned, parseCalibrationDoc } from './calibration-doc.ts';
 // Notes of the vocal, piano, bass and drum stems, as JSON and MIDI.
 export * from './transcribe/index.ts';
 
+// Those notes with the beats, lyrics and loudness, bar by bar, as text.
+export * from './sheet/index.ts';
+
 // Subtitle cues and writers (also importable alone: "lyricsync/formats"), export and retime of a song folder.
 export * from './formats/index.ts';
 export { calibrationTargets } from './calibration-files.ts';
