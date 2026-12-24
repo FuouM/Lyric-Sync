@@ -19,8 +19,9 @@ import { songMidiNotes } from './midi-song.ts';
 import { backupSongFiles } from './song-backups.ts';
 import { formatVsqIssue, songVsqImport } from './vsq-import.ts';
 import { writeFixedGrid } from './grid-song.ts';
-import { PART_NAMES, readTimedLyrics, transcribe, transcribeSong, writeTranscription, type PartFiles, type PartName } from './transcribe/index.ts';
-import type { Transcription } from './song-folder.ts';
+import { PART_NAMES, transcribe, transcribeSong, writeTranscription, type PartFiles, type PartName } from './transcribe/index.ts';
+import { formatSheet, songSheet } from './sheet/index.ts';
+import { readTimedLyrics, type Transcription } from './song-folder.ts';
 
 const HELP = `lyricsync - singing-voice lyrics timing (vocal stem + lyrics -> word/syllable lyrics.json)
 
@@ -72,6 +73,9 @@ Commands
                  [--only <vocal,piano,bass,drums>: the other parts in the file stay]
   transcribe --out <dir>  The same for loose files: --vocal, --piano, --bass, --drums <audio> (at least one)
                  [--lyrics <lyrics.json with timed syllables>, for the vocal] [--beats <beats.json>: bars and tempo of the MIDI file]
+  sheet <song>   Print the song as text, a line per bar: chords, vocal notes and lyric, piano, bass, drums and loudness. Reads generated/
+                 (transcription.json, timing.ai.json, features.json) and the lead's timed lyrics. For readers that cannot hear the song.
+                 [--bars <a-b>: only these bars] [--no-fold: print repeated bars in full] [--out <file>: write it there instead]
   version
 
 Global options: --json (machine-readable stdout), --device gpu|cpu (where prepare/solve run the models; default gpu, which uses
@@ -204,6 +208,8 @@ async function main(argv: string[]): Promise<number> {
       bass: { type: 'string' },
       drums: { type: 'string' },
       only: { type: 'string' },
+      bars: { type: 'string' },
+      'no-fold': { type: 'boolean' },
     },
   });
   if (values.help) {
@@ -332,6 +338,24 @@ async function main(argv: string[]): Promise<number> {
         { out: r.jsonFile, midi: r.midiFile, transcribed: r.done, withoutStem: r.missing, parts: summary(r.doc) },
         `Wrote ${r.jsonFile} and ${path.basename(r.midiFile)}:${lines(r.doc)}${r.missing.length ? `\nNo stem in prompt.yaml for: ${r.missing.join(', ')}.` : ''}`,
       );
+      return 0;
+    }
+    case 'sheet': {
+      const song = songFolder(dir);
+      const m = /^(\d+)(?:-(\d+))?$/.exec(values.bars ?? '0');
+      if (!m) throw new UsageError(`--bars must look like 9-16 or 9, got "${values.bars}".`);
+      const bars = values.bars === undefined ? undefined : { from: Number(m[1]), to: Number(m[2] ?? m[1]) };
+      const sheet = songSheet(song);
+      if (bars && !sheet.bars.some((b) => b.bar >= bars.from && b.bar <= bars.to)) throw new UsageError(`--bars ${values.bars}: the song has bars ${sheet.bars[0]!.bar} to ${sheet.bars.at(-1)!.bar}.`);
+      const text = formatSheet(sheet, { bars, fold: values['no-fold'] !== true });
+      if (values.out === undefined) {
+        process.stdout.write(json ? `${JSON.stringify(bars ? { ...sheet, bars: sheet.bars.filter((b) => b.bar >= bars.from && b.bar <= bars.to) } : sheet, null, 2)}\n` : text);
+        return 0;
+      }
+      const out = path.resolve(values.out);
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.writeFileSync(out, text, 'utf8');
+      emit({ out, bars: sheet.bars.length, warnings: sheet.warnings }, `Wrote ${out}: ${sheet.bars.length} bars.${sheet.warnings.map((w) => `\n  ${w}`).join('')}`);
       return 0;
     }
     case 'retime': {

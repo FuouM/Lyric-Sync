@@ -4,7 +4,7 @@ Singing-voice lyrics timing to the syllable, with a DAW-style editor to check an
 
 | Package | What it is |
 |---|---|
-| [`packages/lyricsync`](packages/lyricsync/README.md) | Library + CLI: a vocal stem and the lyrics in, word- and syllable-level timings out (free, line-anchored, or refined around the timings you pin). Also the notes of the vocal, piano, bass and drum stems as [JSON and MIDI](packages/lyricsync/docs/transcribe.md). |
+| [`packages/lyricsync`](packages/lyricsync/README.md) | Library + CLI: a vocal stem and the lyrics in, word- and syllable-level timings out (free, line-anchored, or refined around the timings you pin). Also the notes of the vocal, piano, bass and drum stems as [JSON and MIDI](packages/lyricsync/docs/transcribe.md), and the song [as text, bar by bar](packages/lyricsync/docs/sheet.md), for a reader that cannot hear it. |
 | [`packages/lyricsync/web`](packages/lyricsync/docs/editor-spec.md) | The editor: timeline, waveform, pitch, syllable clips, Auto-time, New Song wizard. |
 | [`packages/beatsync`](packages/beatsync/README.md) | Beat and downbeat tracking (Beat This!), used for the beat grid. |
 

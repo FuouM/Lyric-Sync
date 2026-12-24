@@ -1,6 +1,6 @@
 # Notes of the stems (`lyricsync transcribe`)
 
-`transcribe` writes what the stems of a song play: a pitch for every sung syllable, the piano and bass notes, and the drum hits. The result is a JSON file for programs and a MIDI file for a DAW. It is a command of its own: `prepare` and `solve` neither need nor read it, and the editor does not show it.
+`transcribe` writes what the stems of a song play: a pitch for every sung syllable, the piano and bass notes, and the drum hits. The result is a JSON file for programs and a MIDI file for a DAW. It is a command of its own: `prepare` and `solve` neither need nor read it, and the editor does not show it. `lyricsync sheet` prints it as text, bar by bar, with chords and the key ([sheet.md](sheet.md)).
 
 ```bash
 lyricsync transcribe <song> [--only vocal,piano,bass,drums] [--json]

@@ -24,6 +24,7 @@ lyricsync anchor  <ws> --line N [--start S] [--end S] | --boundary N:J=S ... | -
 lyricsync status  <ws>
 lyricsync run     <ws> <init options> [--anchors-from F --level L] [--out lyrics.json]   # init + prepare + solve
 lyricsync transcribe <song> [--only vocal,piano,bass,drums]   # notes of the stems as JSON and MIDI (docs/transcribe.md); not needed for timing
+lyricsync sheet     <song> [--bars 33-48] [--no-fold] [--out F]   # the song as text, a line per bar; run it WITHOUT --json to read it
 ```
 
 | Command | `--json` result |
@@ -34,6 +35,7 @@ lyricsync transcribe <song> [--only vocal,piano,bass,drums]   # notes of the ste
 | `review` | `{lines: [LineReview]}`, `LineReview = {line, mode: "free"\|"anchored", meanExpectedErrorMs, uncertain: [{boundary, time, expectedErrorMs, anchored, syllable}]}` |
 | `anchor` | `{changed, anchors}`; with `--list`: `{anchors, lines: [{line, text, pins: [[boundary, seconds]]}]}` |
 | `transcribe` | `{out, midi, transcribed, withoutStem, parts: [{part, notes}]}` |
+| `sheet` | the bars as data (`SongSheet`); with `--out`: `{out, bars, warnings}` |
 | `status` | `{dir, language, lines, syllables, prepared, evidenceFresh, anchors, solved}` |
 
 Errors: exit code `1` (or `2` for usage mistakes), a message on stderr, and with `--json` also `{"error": {"message": "..."}}` on stdout. Messages say what to fix; see the table in `docs/workflow.md`.
@@ -45,6 +47,10 @@ Errors: exit code `1` (or `2` for usage mistakes), a message on stderr, and with
 3. `review`. The listed lines/boundaries are where the model was least certain. **Only pin a time you actually measured or were given**, from a human, an annotation file or an independent verifier. Never pin a value you merely estimated from the current result: it adds no information and removes the solver's freedom.
 4. Prefer pinning **both edges of a line** (`--start/--end`): that switches the line to the more accurate anchored mode. Pin single syllable boundaries (`--boundary line:j=seconds`) when one syllable is wrong. Import a hand-corrected `lyrics.json` with `--import ... --level line|word|syllable`.
 5. `solve` again and re-`review`. Stop when the uncertain boundaries left do not matter to the user, or no more trustworthy timings are available.
+
+## Reading a song you cannot hear
+
+`lyricsync sheet <song>` prints chords, vocal notes with their syllables, piano, bass, drums and loudness per bar, and explains its own notation at the top. It needs `transcribe` for the notes. The bar numbers are those of pve (`bar 33`). A `?` is an unsure pitch, chord or key, and everything else was still read by a program: say so when you build on it. Accuracy and usual mistakes: [docs/sheet.md](docs/sheet.md).
 
 ## Rules
 
