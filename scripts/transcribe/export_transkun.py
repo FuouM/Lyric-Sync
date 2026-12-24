@@ -22,6 +22,8 @@ from transkun.LayersTransformer import MultiHeadAttentionKernel  # noqa: E402
 from transkun.ModelTransformer import ModelConfig, TransKun  # noqa: E402
 from transkun.Util import makeFrame  # noqa: E402
 
+from for_directml import for_directml  # noqa: E402
+
 torch.set_grad_enabled(False)
 pretrained = os.path.join(src, 'transkun', 'pretrained')
 conf = ModelConfig()
@@ -104,6 +106,9 @@ MultiHeadAttentionKernel.forward = attention
 net = Score().eval()
 score_file = os.path.join(out_dir, 'score.onnx')
 torch.onnx.export(net, (wave,), score_file, input_names=['waveform'], output_names=['score', 'features'], dynamo=True, opset_version=20, external_data=False)
+exported = onnx.load(score_file)
+print('rewritten for DirectML:', for_directml(exported))
+onnx.save(exported, score_file)
 size = conf.baseSize * conf.scoringExpansionFactor
 pair = (torch.randn(5, size, generator=rng), torch.randn(5, size, generator=rng))
 attr_file = os.path.join(out_dir, 'attributes.onnx')

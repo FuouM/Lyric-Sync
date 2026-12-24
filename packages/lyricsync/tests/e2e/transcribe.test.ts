@@ -4,6 +4,7 @@
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { gpuExecutionProvider } from 'beatsync';
 import { packageRoot } from '../../src/paths.ts';
 import { transcribeBass } from '../../src/transcribe/bass.ts';
 import { transcribePiano } from '../../src/transcribe/piano.ts';
@@ -30,15 +31,18 @@ function check(notes: ReadonlyArray<{ start: number; pitch: number }>, keys: rea
   expect(found).toEqual([...keys]);
 }
 
-describe('note models', () => {
+// Each device on its own: a GPU provider can refuse an operator that the CPU takes.
+const DEVICES = gpuExecutionProvider() ? (['cpu', 'gpu'] as const) : (['cpu'] as const);
+
+describe.each(DEVICES)('note models on the %s', (device) => {
   test.skipIf(!has('tsumugi-bass'))('bass: a line longer than one window', async () => {
     const keys = [28, 31, 33, 35, 36, 40, 38, 35, 33, 31, 28, 33, 35, 36, 38, 40, 43, 40, 36, 33];
-    check(await transcribeBass(plucks(keys, 22050), 'cpu'), keys);
+    check(await transcribeBass(plucks(keys, 22050), device), keys);
   }, 120_000);
 
   test.skipIf(!has('transkun'))('piano: a line of single notes', async () => {
     const keys = [60, 64, 67, 72, 71, 67, 64, 62, 60, 55];
-    const { notes } = await transcribePiano(plucks(keys, 44100), 'cpu');
+    const { notes } = await transcribePiano(plucks(keys, 44100), device);
     check(notes, keys);
   }, 120_000);
 });
