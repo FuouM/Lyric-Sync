@@ -8,7 +8,8 @@ import { midiTickToSeconds, midiTrackName, parseMidi, type Midi } from '../../sr
 import { writeMidi } from '../../src/formats/midi-write.ts';
 import { readTranscription, songFolderPaths } from '../../src/song-folder.ts';
 import { joinPieces, type NotePiece } from '../../src/transcribe/bass.ts';
-import { transcribeDrums } from '../../src/transcribe/drums.ts';
+import { ADTOF_BANDS, adtofSpectrogram, pickPeaks } from '../../src/transcribe/adtof.ts';
+import { drumsByBands } from '../../src/transcribe/drums.ts';
 import { transcribeSong, transcriptionMidi } from '../../src/transcribe/index.ts';
 import { continuousBernoulliMean, decodeIntervals, endFeatures, type Interval } from '../../src/transcribe/semi-crf.ts';
 import { parseTranscription, type Transcription } from '../../src/transcribe/types.ts';
@@ -110,7 +111,40 @@ describe('vocal: one note per syllable', () => {
   });
 });
 
-describe('drums', () => {
+describe('the input and output of ADTOF', () => {
+  test('a tone is loudest in the filter of its pitch, in the middle of its frame', () => {
+    const at = (hz: number): number => {
+      const x = Float32Array.from({ length: RATE }, (_, i) => Math.sin((2 * Math.PI * hz * i) / RATE));
+      const s = adtofSpectrogram(x);
+      expect(s.length).toBe(101 * ADTOF_BANDS);
+      const row = s.subarray(50 * ADTOF_BANDS, 51 * ADTOF_BANDS);
+      return row.indexOf(Math.max(...row));
+    };
+    expect(ADTOF_BANDS).toBe(84);
+    // an octave is 12 filters where the filters are wider than a bin
+    expect(at(8000) - at(4000)).toBe(12);
+    expect(at(4000) - at(2000)).toBe(12);
+    // a click at 0.5 s: nothing in a frame that ends before it
+    const click = new Float32Array(RATE);
+    click[RATE / 2] = 1;
+    const s = adtofSpectrogram(click);
+    const loud = (frame: number): number => Math.max(...s.subarray(frame * ADTOF_BANDS, (frame + 1) * ADTOF_BANDS));
+    expect(loud(50)).toBeGreaterThan(loud(49));
+    expect(loud(50)).toBeGreaterThan(loud(51));
+    expect(loud(46)).toBe(0);
+  });
+
+  test('peaks over the limit, one for each stroke, also at the edges', () => {
+    const x = new Float32Array(60);
+    for (const [i, v] of [[0, 0.9], [20, 0.5], [21, 0.8], [40, 0.6], [44, 0.7], [59, 0.9]] as const) x[i] = v;
+    expect(pickPeaks(x, 0.3)).toEqual([21, 40, 44, 59]);
+    expect(pickPeaks(x, 0.95)).toEqual([]);
+    // a steady level is no stroke
+    expect(pickPeaks(new Float32Array(60).fill(0.9), 0.3)).toEqual([]);
+  });
+});
+
+describe('drums by rules', () => {
   const next = random(7);
   const seconds = 6;
   const stem = new Float32Array(seconds * RATE);
@@ -136,7 +170,7 @@ describe('drums', () => {
   for (const t of snares) hit(t, 1.5, 0.07, () => (dark += 0.25 * (next() * 2 - 1 - dark)));
   hit(5, 0.5, 0.4, highNoise);
   for (const t of hats) hit(t, 0.25, 0.02, highNoise);
-  const hits = transcribeDrums(stem);
+  const hits = drumsByBands(stem);
   const times = (drum: string): number[] => hits.filter((h) => h.drum === drum).map((h) => h.time);
   const near = (found: number[], expected: number[]): void => {
     expect(found.length).toBe(expected.length);
@@ -151,8 +185,8 @@ describe('drums', () => {
   });
 
   test('the volume of the stem changes nothing, and silence has no hits', () => {
-    for (const gain of [0.05, 0.4, 2]) expect(transcribeDrums(stem.map((v) => v * gain))).toEqual(hits.map((h) => ({ ...h, velocity: expect.closeTo(h.velocity, 2) })));
-    expect(transcribeDrums(new Float32Array(RATE))).toEqual([]);
+    for (const gain of [0.05, 0.4, 2]) expect(drumsByBands(stem.map((v) => v * gain))).toEqual(hits.map((h) => ({ ...h, velocity: expect.closeTo(h.velocity, 2) })));
+    expect(drumsByBands(new Float32Array(RATE))).toEqual([]);
   });
 });
 
@@ -247,11 +281,12 @@ describe('transcribeSong', () => {
     expect(readTranscription(dir)).toBeNull();
     const { vocal } = DOC.parts;
     put('generated/transcription.json', JSON.stringify({ v: 1, parts: { vocal } }));
-    const r = await transcribeSong(dir, { only: ['drums'] });
+    const r = await transcribeSong(dir, { only: ['drums'], drumMethod: 'bands' });
     expect(r.done).toEqual(['drums']);
     const doc = readTranscription(dir)!;
     expect(doc).toEqual(r.doc);
     expect(doc.parts.vocal).toEqual(vocal!);
+    expect(doc.parts.drums!.method).toBe('band levels');
     expect(doc.parts.drums!.hits.filter((h) => h.drum === 'kick').length).toBe(2);
     expect(parseMidi(new Uint8Array(fs.readFileSync(p.transcriptionMidiFile))).tracks.length).toBe(3);
   });

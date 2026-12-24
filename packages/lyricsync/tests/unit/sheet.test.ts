@@ -169,6 +169,14 @@ describe('chords and keys', () => {
     expect(findChords(grid, [], [], [])).toEqual([]);
   });
 
+  test('the last moment of a note in a beat without a bass does not take the chords of the song away', () => {
+    // half a second a beat: the first chord ends 40 ms into the fifth beat, and nothing else plays there
+    const beats = { edges: Array.from({ length: 13 }, (_, i) => i / 2), inBar: Array.from({ length: 12 }, (_, i) => i % 4) };
+    const at = (start: number, end: number, ...keys: number[]) => keys.map((pitch) => ({ start, end, pitch, velocity: 0.8 }));
+    const chords = findChords(beats, [...at(0, 2.04, 48, 64, 67), ...at(4, 6, 45, 60, 64)], [], []);
+    expect(chords.map((c) => [c.root, c.quality])).toEqual([[0, ''], [9, 'm']]);
+  });
+
   test('sevenths, and chords with an open third', () => {
     const name = (...keys: number[]): string => findChords(grid, block(0, 6, ...keys), [], [])[0]!.quality;
     expect([name(48, 64, 67, 70), name(48, 63, 67, 70), name(48, 64, 67, 71), name(48, 65, 67), name(48, 55, 60), name(48, 63, 66)]).toEqual(['7', 'm7', 'maj7', 'sus4', '5', 'dim']);

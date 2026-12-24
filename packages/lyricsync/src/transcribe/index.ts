@@ -1,6 +1,6 @@
 // src/transcribe/index.ts
 // `lyricsync transcribe`: the notes of a song's stems. Vocal: RMVPE, one note per syllable of the lyrics. Piano: Transkun. Bass: tsumugi.
-// Drums: hits told apart by their spectrum. See docs/transcribe.md.
+// Drums: ADTOF, or rules on the spectrum. See docs/transcribe.md.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { InferenceDevice } from 'beatsync';
@@ -11,14 +11,14 @@ import { loadStereo, monoOf } from './audio.ts';
 import { BASS_SAMPLE_RATE, transcribeBass } from './bass.ts';
 import { DRUMS_SAMPLE_RATE, transcribeDrums } from './drums.ts';
 import { PIANO_SAMPLE_RATE, transcribePiano } from './piano.ts';
-import { PART_NAMES, round3, roundTime, type DrumKind, type PartName, type TranscribedNote, type Transcription } from './types.ts';
+import { PART_NAMES, round3, roundTime, type DrumKind, type DrumMethod, type PartName, type TranscribedNote, type Transcription } from './types.ts';
 import { transcribeVocal } from './vocal.ts';
 
 export { loadStereo, type StereoAudio } from './audio.ts';
 export { transcribeBass } from './bass.ts';
 export { transcribeDrums } from './drums.ts';
 export { transcribePiano } from './piano.ts';
-export { DRUM_KINDS, parseTranscription, PART_NAMES, type PartName } from './types.ts';
+export { DRUM_KINDS, DRUM_METHODS, parseTranscription, PART_NAMES, type DrumMethod, type PartName } from './types.ts';
 export { transcribeVocal } from './vocal.ts';
 
 export interface TranscribeOptions {
@@ -26,6 +26,8 @@ export interface TranscribeOptions {
   onProgress?: (message: string) => void;
   /** The lyrics whose syllables give the vocal notes their rhythm. Null: RMVPE's own notes. */
   lyrics?: CalibrationDoc | null;
+  /** What reads the drums (default `adtof`). `bands` needs no model and has no non-commercial part. */
+  drumMethod?: DrumMethod;
 }
 
 /** The files of each part; several files of one part are added together. */
@@ -36,7 +38,7 @@ const rounded = <T extends TranscribedNote>(notes: readonly T[]): T[] =>
 
 /** Transcribes the given stems. */
 export async function transcribe(files: PartFiles, options: TranscribeOptions = {}): Promise<Transcription> {
-  const { device = 'gpu', onProgress, lyrics = null } = options;
+  const { device = 'gpu', onProgress, lyrics = null, drumMethod = 'adtof' } = options;
   const parts: Transcription['parts'] = {};
   // Every file is looked for before the first model runs.
   for (const f of Object.values(files).flat()) if (!fs.existsSync(f)) throw new Error(`Stem not found: ${f}`);
@@ -60,14 +62,14 @@ export async function transcribe(files: PartFiles, options: TranscribeOptions = 
     } else if (name === 'bass') {
       parts.bass = { source, method: 'tsumugi bass_v2', notes: rounded(await transcribeBass(loadStereo(list, BASS_SAMPLE_RATE), device, progress)) };
     } else {
-      const hits = transcribeDrums(monoOf(loadStereo(list, DRUMS_SAMPLE_RATE)));
-      parts.drums = { source, method: 'band levels', hits: hits.map((h) => ({ ...h, time: roundTime(h.time), velocity: round3(h.velocity) })) };
+      const hits = await transcribeDrums(monoOf(loadStereo(list, DRUMS_SAMPLE_RATE)), drumMethod);
+      parts.drums = { source, method: drumMethod === 'adtof' ? 'adtof' : 'band levels', hits: hits.map((h) => ({ ...h, time: roundTime(h.time), velocity: round3(h.velocity) })) };
     }
   }
   return { v: 1, parts };
 }
 
-const DRUM_KEYS: Record<DrumKind, number> = { kick: 36, snare: 38, ghost: 38, hat: 42, crash: 49 };
+const DRUM_KEYS: Record<DrumKind, number> = { kick: 36, snare: 38, ghost: 38, tom: 47, hat: 42, crash: 49, cymbal: 49 };
 /** Length of a drum note in the MIDI file. */
 const DRUM_SECONDS = 0.05;
 

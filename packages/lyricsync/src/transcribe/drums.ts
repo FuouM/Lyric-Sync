@@ -1,7 +1,10 @@
 // src/transcribe/drums.ts
-// The hits of a drum stem, told apart by their spectrum. No model: the drum models that were tried (ADTOF, tsumugi, Dettato) added
-// nothing useful to this on the song it was tuned on.
+// The hits of a drum stem. Two methods:
+//   adtof   (default) the network of adtof.ts finds the hits, and the band levels below give their velocity. Non-commercial weights.
+//   bands   no model: the rules below. For commercial use, or without the model file. It finds clearly less on kits other than the one it
+//           was tuned on (docs/transcribe.md).
 //
+// The rules:
 // 1. The stem is scaled so that its usual loud hit has a fixed level: every limit below is relative to that, not to the file.
 // 2. A 1024-point FFT every 5 ms gives the level in dB of 11 bands (EDGES).
 // 3. An attack is a local maximum (45 ms either side) of the mean rise of the bands over 20 ms, of at least 4 dB.
@@ -10,7 +13,8 @@
 //    120 Hz; a ghost note is a soft snare stroke; a hat is loud above 7 kHz.
 // A hat under a snare or a crash is not listed: the louder drum covers it.
 import { fft1024, HANN_WINDOW } from 'beatsync';
-import type { DrumHit, DrumKind } from './types.ts';
+import { adtofHits, type AdtofDrum } from './adtof.ts';
+import type { DrumHit, DrumKind, DrumMethod } from './types.ts';
 
 export const DRUMS_SAMPLE_RATE = 44100;
 const SIZE = 1024;
@@ -67,14 +71,53 @@ function bandLevels(x: Float32Array, gain: number): Float32Array[] {
   return out;
 }
 
-/** The hits of a mono drum stem at 44.1 kHz, sorted by time. */
-export function transcribeDrums(x: Float32Array): DrumHit[] {
-  const loud = loudHitLevel(x);
-  if (loud === 0) return [];
-  // 0.3 s of silence after the end, so that a hit there can be judged too.
+/** The band levels of a stem whose usual loud hit is `loud`, with 0.3 s of silence after the end so that a hit there can be judged too. */
+function stemLevels(x: Float32Array, loud: number): Float32Array[] {
   const padded = new Float32Array(x.length + Math.round(0.3 * DRUMS_SAMPLE_RATE));
   padded.set(x);
-  const bands = bandLevels(padded, LOUD_HIT / loud);
+  return bandLevels(padded, LOUD_HIT / loud);
+}
+
+/** The bands that a drum of ADTOF is loud in, and the level in dB of a full stroke there. */
+const STROKE: Record<AdtofDrum, { bands: readonly number[]; full: number }> = {
+  kick: { bands: [0, 1], full: -16 },
+  snare: { bands: [3, 6, 7], full: -21 },
+  tom: { bands: [1, 2, 3], full: -16 },
+  hat: { bands: [9, 10], full: -33 },
+  cymbal: { bands: [9, 10], full: -28 },
+};
+/** ADTOF hears less in a soft stem (F1 0.90 on real drummers falls to 0.58 when it is 20 dB softer), so its input has this usual loud hit. */
+const ADTOF_LOUD_HIT = 0.2;
+/** A hat or a cymbal must make the bands above 7 kHz rise by this much (dB). Without it the network goes on with a steady hat where none is played. */
+const AIR_RISE = 2;
+
+/** The hits that ADTOF finds in a mono drum stem at 44.1 kHz, sorted by time. */
+export async function drumsByAdtof(x: Float32Array): Promise<DrumHit[]> {
+  const loud = loudHitLevel(x);
+  if (loud === 0) return [];
+  const bands = stemLevels(x, loud);
+  const loudest = (j: number, from: number, to: number): number => bands[j]!.subarray(Math.max(0, from), Math.max(1, to)).reduce((m, v) => Math.max(m, v), -Infinity);
+  const hits = (await adtofHits(x.map((v) => (v * ADTOF_LOUD_HIT) / loud))).flatMap(({ time, drum }): DrumHit[] => {
+    const at = Math.round((time * DRUMS_SAMPLE_RATE) / HOP);
+    if (drum === 'hat' || drum === 'cymbal') {
+      const rise = [9, 10].map((j) => loudest(j, at - 6, at + 11) - bands[j]!.subarray(Math.max(0, at - 16), Math.max(1, at - 5)).reduce((m, v) => Math.min(m, v), Infinity));
+      if (Math.max(...rise) < AIR_RISE) return [];
+    }
+    const { bands: own, full } = STROKE[drum];
+    const level = Math.max(...own.map((j) => loudest(j, at - 4, at + 7)));
+    return [{ time, drum, velocity: Math.min(1, 10 ** ((level - full) / 20)) }];
+  });
+  return hits.sort((a, b) => a.time - b.time);
+}
+
+/** The hits of a mono drum stem at 44.1 kHz, sorted by time. */
+export const transcribeDrums = async (x: Float32Array, method: DrumMethod = 'adtof'): Promise<DrumHit[]> => (method === 'adtof' ? drumsByAdtof(x) : drumsByBands(x));
+
+/** The hits that the rules find in a mono drum stem at 44.1 kHz, sorted by time. */
+export function drumsByBands(x: Float32Array): DrumHit[] {
+  const loud = loudHitLevel(x);
+  if (loud === 0) return [];
+  const bands = stemLevels(x, loud);
   const frames = bands[0]!.length;
   const rise = new Float32Array(frames);
   for (let i = 0; i < frames - 2; i++) {

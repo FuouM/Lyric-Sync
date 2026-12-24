@@ -133,7 +133,8 @@ export function findChords(grid: BeatEdges, piano: readonly Pitched[], pedals: r
   const score = (k: number, c: Candidate): number => {
     const total = totals[k]!;
     if (total === 0) return 0;
-    const lowTotal = sum(lows[k]!);
+    // Nothing is low in a beat that only holds the last moment of a note.
+    const lowTotal = sum(lows[k]!) || 1;
     let s = -c.q.handicap;
     for (let pc = 0; pc < 12; pc++) {
       const share = all[k]![pc]! / total;

@@ -19,7 +19,7 @@ import { songMidiNotes } from './midi-song.ts';
 import { backupSongFiles } from './song-backups.ts';
 import { formatVsqIssue, songVsqImport } from './vsq-import.ts';
 import { writeFixedGrid } from './grid-song.ts';
-import { PART_NAMES, transcribe, transcribeSong, writeTranscription, type PartFiles, type PartName } from './transcribe/index.ts';
+import { DRUM_METHODS, PART_NAMES, transcribe, transcribeSong, writeTranscription, type DrumMethod, type PartFiles, type PartName } from './transcribe/index.ts';
 import { formatSheet, songSheet } from './sheet/index.ts';
 import { readTimedLyrics, type Transcription } from './song-folder.ts';
 
@@ -71,6 +71,7 @@ Commands
   transcribe <song>  Write the notes of the song's stems (files.stems of user_input/prompt.yaml: vocal, piano, bass, drums) to
                  generated/transcription.json and generated/transcription.mid. The vocal gets one note per syllable of the calibrated lyrics.
                  [--only <vocal,piano,bass,drums>: the other parts in the file stay]
+                 [--drum-method adtof|bands: adtof (default) is the more accurate, with non-commercial weights; bands uses no model]
   transcribe --out <dir>  The same for loose files: --vocal, --piano, --bass, --drums <audio> (at least one)
                  [--lyrics <lyrics.json with timed syllables>, for the vocal] [--beats <beats.json>: bars and tempo of the MIDI file]
   sheet <song>   Print the song as text, a line per bar: chords, vocal notes and lyric, piano, bass, drums and loudness. Reads generated/
@@ -207,6 +208,7 @@ async function main(argv: string[]): Promise<number> {
       piano: { type: 'string' },
       bass: { type: 'string' },
       drums: { type: 'string' },
+      'drum-method': { type: 'string' },
       only: { type: 'string' },
       bars: { type: 'string' },
       'no-fold': { type: 'boolean' },
@@ -318,12 +320,14 @@ async function main(argv: string[]): Promise<number> {
     case 'transcribe': {
       const summary = (doc: Transcription): Array<{ part: string; notes: number }> => Object.entries(doc.parts).map(([part, p]) => ({ part, notes: 'hits' in p ? p.hits.length : p.notes.length }));
       const lines = (doc: Transcription): string => summary(doc).map((p) => `\n  ${p.part}: ${p.notes} ${p.part === 'drums' ? 'hits' : 'notes'}`).join('');
+      const drumMethod = values['drum-method'] as DrumMethod | undefined;
+      if (drumMethod !== undefined && !DRUM_METHODS.includes(drumMethod)) throw new UsageError(`--drum-method must be ${DRUM_METHODS.join(' or ')}, got "${drumMethod}".`);
       if (positionals[0] === undefined) {
         const files: PartFiles = Object.fromEntries(PART_NAMES.flatMap((p) => (values[p] === undefined ? [] : [[p, [path.resolve(values[p])]]])));
         if (Object.keys(files).length === 0) throw new UsageError('transcribe --out <dir> needs at least one of --vocal, --piano, --bass and --drums.');
         const beats = values.beats === undefined ? null : loadBeatGrid(path.resolve(values.beats));
         const lyrics = values.lyrics === undefined ? null : readTimedLyrics(path.resolve(values.lyrics));
-        const doc = await transcribe(files, { device, onProgress: say, lyrics });
+        const doc = await transcribe(files, { device, onProgress: say, lyrics, drumMethod });
         const [out, midi] = [path.join(path.resolve(dir), 'transcription.json'), path.join(path.resolve(dir), 'transcription.mid')];
         writeTranscription(out, midi, doc, beats);
         emit({ out, midi, parts: summary(doc) }, `Wrote ${out} and ${path.basename(midi)}:${lines(doc)}`);
@@ -333,7 +337,7 @@ async function main(argv: string[]): Promise<number> {
       const song = songFolder(dir);
       const only = values.only?.split(',').map((p) => p.trim());
       for (const p of only ?? []) if (!(PART_NAMES as readonly string[]).includes(p)) throw new UsageError(`--only takes ${PART_NAMES.join(', ')}, got "${p}".`);
-      const r = await transcribeSong(song, { device, onProgress: say, only: only as PartName[] | undefined });
+      const r = await transcribeSong(song, { device, onProgress: say, only: only as PartName[] | undefined, drumMethod });
       emit(
         { out: r.jsonFile, midi: r.midiFile, transcribed: r.done, withoutStem: r.missing, parts: summary(r.doc) },
         `Wrote ${r.jsonFile} and ${path.basename(r.midiFile)}:${lines(r.doc)}${r.missing.length ? `\nNo stem in prompt.yaml for: ${r.missing.join(', ')}.` : ''}`,
