@@ -1,6 +1,6 @@
 // src/transcribe/index.ts
 // `lyricsync transcribe`: the notes of a song's stems. Vocal: RMVPE, one note per syllable of the lyrics. Piano: Transkun. Bass: tsumugi.
-// Drums: ADTOF, or rules on the spectrum. See docs/transcribe.md.
+// Drums: ADTOF, ADT_STR, both, or rules on the spectrum. See docs/transcribe.md.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { InferenceDevice } from 'beatsync';
@@ -11,7 +11,7 @@ import { loadStereo, monoOf } from './audio.ts';
 import { BASS_SAMPLE_RATE, transcribeBass } from './bass.ts';
 import { DRUMS_SAMPLE_RATE, transcribeDrums } from './drums.ts';
 import { PIANO_SAMPLE_RATE, transcribePiano } from './piano.ts';
-import { PART_NAMES, round3, roundTime, type DrumKind, type DrumMethod, type PartName, type TranscribedNote, type Transcription } from './types.ts';
+import { DRUM_METHOD_NAMES, PART_NAMES, round3, roundTime, type DrumKind, type DrumMethod, type PartName, type TranscribedNote, type Transcription } from './types.ts';
 import { transcribeVocal } from './vocal.ts';
 
 export { loadStereo, type StereoAudio } from './audio.ts';
@@ -63,7 +63,7 @@ export async function transcribe(files: PartFiles, options: TranscribeOptions = 
       parts.bass = { source, method: 'tsumugi bass_v2', notes: rounded(await transcribeBass(loadStereo(list, BASS_SAMPLE_RATE), device, progress)) };
     } else {
       const hits = await transcribeDrums(monoOf(loadStereo(list, DRUMS_SAMPLE_RATE)), drumMethod);
-      parts.drums = { source, method: drumMethod === 'adtof' ? 'adtof' : 'band levels', hits: hits.map((h) => ({ ...h, time: roundTime(h.time), velocity: round3(h.velocity) })) };
+      parts.drums = { source, method: DRUM_METHOD_NAMES[drumMethod], hits: hits.map((h) => ({ ...h, time: roundTime(h.time), velocity: round3(h.velocity) })) };
     }
   }
   return { v: 1, parts };

@@ -71,7 +71,8 @@ Commands
   transcribe <song>  Write the notes of the song's stems (files.stems of user_input/prompt.yaml: vocal, piano, bass, drums) to
                  generated/transcription.json and generated/transcription.mid. The vocal gets one note per syllable of the calibrated lyrics.
                  [--only <vocal,piano,bass,drums>: the other parts in the file stay]
-                 [--drum-method adtof|bands: adtof (default) is the more accurate, with non-commercial weights; bands uses no model]
+                 [--drum-method adtof|adt-str|combined|bands: adtof (default) has non-commercial weights; bands uses no model;
+                  adt-str hears toms better, combined is adtof with its toms; both need a model you export yourself (docs/transcribe.md)]
   transcribe --out <dir>  The same for loose files: --vocal, --piano, --bass, --drums <audio> (at least one)
                  [--lyrics <lyrics.json with timed syllables>, for the vocal] [--beats <beats.json>: bars and tempo of the MIDI file]
   sheet <song>   Print the song as text, a line per bar: chords, vocal notes and lyric, piano, bass, drums and loudness. Reads generated/
@@ -321,7 +322,7 @@ async function main(argv: string[]): Promise<number> {
       const summary = (doc: Transcription): Array<{ part: string; notes: number }> => Object.entries(doc.parts).map(([part, p]) => ({ part, notes: 'hits' in p ? p.hits.length : p.notes.length }));
       const lines = (doc: Transcription): string => summary(doc).map((p) => `\n  ${p.part}: ${p.notes} ${p.part === 'drums' ? 'hits' : 'notes'}`).join('');
       const drumMethod = values['drum-method'] as DrumMethod | undefined;
-      if (drumMethod !== undefined && !DRUM_METHODS.includes(drumMethod)) throw new UsageError(`--drum-method must be ${DRUM_METHODS.join(' or ')}, got "${drumMethod}".`);
+      if (drumMethod !== undefined && !DRUM_METHODS.includes(drumMethod)) throw new UsageError(`--drum-method must be one of ${DRUM_METHODS.join(', ')}, got "${drumMethod}".`);
       if (positionals[0] === undefined) {
         const files: PartFiles = Object.fromEntries(PART_NAMES.flatMap((p) => (values[p] === undefined ? [] : [[p, [path.resolve(values[p])]]])));
         if (Object.keys(files).length === 0) throw new UsageError('transcribe --out <dir> needs at least one of --vocal, --piano, --bass and --drums.');

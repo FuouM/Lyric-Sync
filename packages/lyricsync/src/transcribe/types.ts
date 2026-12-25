@@ -28,11 +28,13 @@ export interface PedalSpan {
   end: number;
 }
 
-/** What reads the drums: the network ADTOF (non-commercial weights), or the rules on band levels (no model). See drums.ts. */
-export type DrumMethod = 'adtof' | 'bands';
-export const DRUM_METHODS: readonly DrumMethod[] = ['adtof', 'bands'];
+/** What reads the drums: the network ADTOF (non-commercial weights), the network ADT_STR, both (the toms of ADT_STR), or the rules on band levels (no model). See drums.ts. */
+export type DrumMethod = 'adtof' | 'adt-str' | 'combined' | 'bands';
+export const DRUM_METHODS: readonly DrumMethod[] = ['adtof', 'adt-str', 'combined', 'bands'];
+/** The `method` of the drum part in the file. */
+export const DRUM_METHOD_NAMES: Record<DrumMethod, string> = { adtof: 'adtof', 'adt-str': 'adt_str', combined: 'adtof, toms by adt_str', bands: 'band levels' };
 
-/** `ghost` is a soft snare stroke. `ghost` and `crash` come from the rules only, `tom` and `cymbal` (a crash or a ride) from ADTOF only. */
+/** `ghost` is a soft snare stroke, and comes from the rules only. `cymbal` is a crash or a ride from ADTOF and a ride from ADT_STR, which has `crash` for the others. The rules name no `tom`. */
 export type DrumKind = 'kick' | 'snare' | 'ghost' | 'tom' | 'hat' | 'crash' | 'cymbal';
 export const DRUM_KINDS: readonly DrumKind[] = ['kick', 'snare', 'ghost', 'tom', 'hat', 'crash', 'cymbal'];
 

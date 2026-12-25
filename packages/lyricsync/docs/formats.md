@@ -250,7 +250,7 @@ A MIDI tick is a musical position. Song beat = tick / division + offset. The MID
 - Times are seconds of the song. `pitch` is a MIDI key (60 = C4). `velocity` is 0 to 1. A part that was not transcribed is absent.
 - `line` is the `i` of the lyric line, `word` the index in the line, `syllable` the index in the word. Without lyrics these and `text` are absent. A syllable without a pitch has no note.
 - `confidence` is the share of the syllable whose measured pitch is within a semitone of `pitch`.
-- `pedal` is `sustain` or `soft`. `drum` is `kick`, `snare`, `tom`, `hat` or `cymbal` (a crash or a ride) with the method `adtof`, and `kick`, `snare`, `ghost`, `hat` or `crash` with `band levels`.
+- `pedal` is `sustain` or `soft`. `drum` is `kick`, `snare`, `tom`, `hat` or `cymbal` (a crash or a ride) with the method `adtof`, and `kick`, `snare`, `ghost`, `hat` or `crash` with `band levels`. `adt_str` has `kick`, `snare`, `tom`, `hat`, `crash` and `cymbal` (a ride); `adtof, toms by adt_str` has the drums of `adtof`.
 
 `generated/transcription.mid` has the same notes: a tempo track and a track per part, with the syllables as lyric events, the pedals as controllers 64 and 67, and the drums on channel 10 with General MIDI keys (ghost notes are soft snares). It starts at 0 s of the song. Its tempo map follows the beats and downbeats of `generated/timing.ai.json`, so the notes keep their times and line up with the bars of a DAW. Without beats it is at 120 BPM.
 
