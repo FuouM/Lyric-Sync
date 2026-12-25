@@ -42,8 +42,24 @@ export interface DrumHit {
   velocity: number;
 }
 
-export type PartName = 'vocal' | 'piano' | 'bass' | 'drums';
-export const PART_NAMES: readonly PartName[] = ['vocal', 'piano', 'bass', 'drums'];
+/** An instrument that dettato told apart in the "other" stem. */
+export interface OtherTrack {
+  /** Its guess, such as `electric guitar`. */
+  name: string;
+  /** General MIDI program 0..127. */
+  program: number;
+}
+
+/** A note of the "other" stem. `velocity` is how sure dettato is of the note, not its loudness. */
+export interface OtherNote extends TranscribedNote {
+  /** Index in `tracks`. */
+  track: number;
+}
+
+export type PartName = 'vocal' | 'piano' | 'bass' | 'drums' | 'other';
+export const PART_NAMES: readonly PartName[] = ['vocal', 'piano', 'bass', 'drums', 'other'];
+/** The parts that are read unless others are asked for. `other` needs a program that lyricsync does not have, so it is not one of them. */
+export const DEFAULT_PARTS: readonly PartName[] = ['vocal', 'piano', 'bass', 'drums'];
 
 interface PartInfo {
   /** File names (no folders) the part was read from. */
@@ -65,11 +81,15 @@ export interface BassPart extends PartInfo {
 export interface DrumsPart extends PartInfo {
   hits: DrumHit[];
 }
+export interface OtherPart extends PartInfo {
+  tracks: OtherTrack[];
+  notes: OtherNote[];
+}
 
 /** generated/transcription.json. A part that was not transcribed is absent. */
 export interface Transcription {
   v: 1;
-  parts: { vocal?: VocalPart; piano?: PianoPart; bass?: BassPart; drums?: DrumsPart };
+  parts: { vocal?: VocalPart; piano?: PianoPart; bass?: BassPart; drums?: DrumsPart; other?: OtherPart };
 }
 
 /** Checks transcription.json content and returns it typed. */
@@ -87,6 +107,11 @@ export function parseTranscription(raw: unknown): Transcription {
     if (!Array.isArray(list) || !list.every(name === 'drums' ? hit : note)) throw new Error(`${where}: parts.${name} has an invalid ${name === 'drums' ? 'hit' : 'note'} list.`);
     if (name === 'vocal' && !list.every((n: Record<string, unknown>) => unit(n.confidence))) throw new Error(`${where}: every vocal note needs a confidence in 0..1.`);
     if (name === 'piano' && !(Array.isArray(part.pedals) && part.pedals.every((p: unknown) => span(p) && (p.pedal === 'sustain' || p.pedal === 'soft')))) throw new Error(`${where}: parts.piano has an invalid pedal list.`);
+    if (name === 'other') {
+      const { tracks } = part;
+      if (!Array.isArray(tracks) || !tracks.every((t: unknown) => isRecord(t) && typeof t.name === 'string' && Number.isInteger(t.program) && (t.program as number) >= 0 && (t.program as number) <= 127)) throw new Error(`${where}: parts.other has an invalid track list.`);
+      if (!list.every((n: Record<string, unknown>) => Number.isInteger(n.track) && (n.track as number) >= 0 && (n.track as number) < tracks.length)) throw new Error(`${where}: every note of parts.other needs the index of its track.`);
+    }
   }
   // Every field was checked above.
   return raw as unknown as Transcription;

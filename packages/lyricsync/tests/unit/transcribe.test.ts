@@ -233,6 +233,7 @@ const DOC: Transcription = {
     piano: { source: ['p.wav'], method: 'transkun 2.0', notes: [{ start: 0.5, end: 1, pitch: 64, velocity: 0.7 }], pedals: [{ pedal: 'sustain', start: 0.4, end: 1.2 }] },
     bass: { source: ['b.wav'], method: 'tsumugi bass_v2', notes: [{ start: 0.5, end: 1, pitch: 33, velocity: 1 }] },
     drums: { source: ['d.wav'], method: 'band levels', hits: [{ time: 0.5, drum: 'kick', velocity: 1 }, { time: 1, drum: 'crash', velocity: 0.5 }] },
+    other: { source: ['o.wav'], method: 'dettato', tracks: [{ name: 'electric guitar', program: 26 }], notes: [{ track: 0, start: 0.5, end: 1, pitch: 52, velocity: 0.7 }] },
   },
 };
 
@@ -250,11 +251,13 @@ describe('the transcription document', () => {
     expect(broken((d) => (d.parts.drums.hits[0].drum = 'gong'))).toThrow('parts.drums');
     expect(broken((d) => delete d.parts.vocal.notes[0].confidence)).toThrow('confidence');
     expect(broken((d) => (d.parts.piano.pedals[0].pedal = 'left'))).toThrow('pedal');
+    expect(broken((d) => (d.parts.other.tracks[0].program = 128))).toThrow('track list');
+    expect(broken((d) => (d.parts.other.notes[0].track = 1))).toThrow('index of its track');
   });
 
   test('becomes a MIDI file with a track per part, the lyrics and the pedal', () => {
     const midi = parseMidi(transcriptionMidi(DOC));
-    expect(midi.tracks.slice(1).map((t) => midiTrackName(t))).toEqual(['Vocal', 'Piano', 'Bass', 'Drums']);
+    expect(midi.tracks.slice(1).map((t) => midiTrackName(t))).toEqual(['Vocal', 'Piano', 'Bass', 'Drums', 'Other: electric guitar']);
     expect(midi.tracks[1]!.texts.filter((t) => t.kind === 'lyric').map((t) => new TextDecoder().decode(t.bytes))).toEqual(['こ']);
     expect(midi.tracks[4]!.notes.map((n) => [n.pitch, n.drum])).toEqual([[36, true], [49, true]]);
   });

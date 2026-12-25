@@ -23,8 +23,8 @@ lyricsync review  <ws> [--top 5]
 lyricsync anchor  <ws> --line N [--start S] [--end S] | --boundary N:J=S ... | --import F --level line|word|syllable|flagged [--lines a,b] [--skip-lines a,b] | --clear [--line N] | --list
 lyricsync status  <ws>
 lyricsync run     <ws> <init options> [--anchors-from F --level L] [--out lyrics.json]   # init + prepare + solve
-lyricsync transcribe <song> [--only vocal,piano,bass,drums] [--drum-method adtof|bands]   # notes of the stems as JSON and MIDI (docs/transcribe.md); not needed for timing. bands: drums without the non-commercial model
-lyricsync sheet     <song> [--bars 33-48] [--no-fold] [--out F]   # the song as text, a line per bar; run it WITHOUT --json to read it
+lyricsync transcribe <song> [--only vocal,piano,bass,drums,other] [--drum-method adtof|bands] [--dettato <path>]   # notes of the stems as JSON and MIDI (docs/transcribe.md); not needed for timing. bands: drums without the non-commercial model. other: only when named, needs dettato, which the user installs
+lyricsync sheet     <song> [--bars 33-48] [--no-fold] [--no-other] [--out F]   # the song as text, a line per bar; run it WITHOUT --json to read it
 ```
 
 | Command | `--json` result |
@@ -50,7 +50,7 @@ Errors: exit code `1` (or `2` for usage mistakes), a message on stderr, and with
 
 ## Reading a song you cannot hear
 
-`lyricsync sheet <song>` prints chords, vocal notes with their syllables, piano, bass, drums and loudness per bar, and explains its own notation at the top. It needs `transcribe` for the notes. The bar numbers are those of pve (`bar 33`). A `?` is an unsure pitch, chord or key, and everything else was still read by a program: say so when you build on it. Accuracy and usual mistakes: [docs/sheet.md](docs/sheet.md).
+`lyricsync sheet <song>` prints chords, vocal notes with their syllables, piano, bass, drums and loudness per bar (and the instruments of the "other" stem when dettato read it: their names are guesses), and explains its own notation at the top. It needs `transcribe` for the notes. The bar numbers are those of pve (`bar 33`). A `?` is an unsure pitch, chord or key, and everything else was still read by a program: say so when you build on it. Accuracy and usual mistakes: [docs/sheet.md](docs/sheet.md).
 
 ## Rules
 

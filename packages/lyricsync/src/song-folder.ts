@@ -15,7 +15,7 @@
 //   <dir>/user_input/placements.json         the clips of each rendered vocal track on the beat grid (lyrics editor)
 //   <dir>/generated/lyrics.json              the last free solve
 //   <dir>/generated/notes.json               every placed UST note on the song grid (lyricsync notes)
-//   <dir>/generated/transcription.json, .mid  the notes of the vocal, piano, bass and drum stems (lyricsync transcribe)
+//   <dir>/generated/transcription.json, .mid  the notes of the vocal, piano, bass, drum and other stems (lyricsync transcribe)
 //   <dir>/lyricsync/                         the lyricsync workspace (evidence cache, anchors, results)
 // This module imports only node:fs, node:path, the guards and the browser-safe parsers, so other tools can import it without the models
 // (subpath export "lyricsync/song-folder"). prompt.yaml is parsed with Bun.YAML, so the prompt readers need Bun.
@@ -46,7 +46,7 @@ export { placedNotes } from './placed-notes.ts';
 export type { UstImportFile, UstImportGrid, UstImportInput, UstMap, UstMapEntry, UstMapIssue, UstMapSection } from './ust-import.ts';
 export { checkUstMap, formatUstMapIssue, importUst, mapSections, parseUstMap } from './ust-import.ts';
 export type { FeaturesDocument } from 'beatsync';
-export type { BassPart, DrumHit, DrumKind, DrumMethod, DrumsPart, PedalSpan, PianoPart, TranscribedNote, Transcription, VocalNote, VocalPart } from './transcribe/types.ts';
+export type { BassPart, DrumHit, DrumKind, DrumMethod, DrumsPart, OtherNote, OtherPart, OtherTrack, PedalSpan, PianoPart, TranscribedNote, Transcription, VocalNote, VocalPart } from './transcribe/types.ts';
 
 /** A valid song id (also the folder name). */
 export const SONG_ID_RE = /^[a-z0-9][a-z0-9_-]*$/;
@@ -88,6 +88,7 @@ export interface SongStems {
   bass: string[];
   /** Read by `lyricsync transcribe` only. */
   piano: string[];
+  /** Read by `lyricsync transcribe --only other` only. */
   other: string[];
 }
 

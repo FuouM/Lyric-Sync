@@ -2,7 +2,7 @@
 // Prints a song sheet as text: a line per bar, with repeats folded. No Node or Bun imports.
 import type { DrumKind } from '../transcribe/types.ts';
 import type { Key } from './harmony.ts';
-import type { SheetBar, SheetChord, SheetNote, SongSheet } from './sheet.ts';
+import type { SheetBar, SheetChord, SheetNote, SheetPianoNote, SongSheet } from './sheet.ts';
 
 const SHARPS = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const FLATS = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
@@ -93,16 +93,17 @@ function lyricText(bar: SheetBar, timed: boolean): string {
     .join('');
 }
 
-const COLUMNS = ['chords', 'vocal', 'lyric', 'piano', 'bass', 'drums'] as const;
+const COLUMNS = ['chords', 'vocal', 'lyric', 'piano', 'bass', 'drums', 'other'] as const;
 type Column = (typeof COLUMNS)[number];
 
 const LEGEND: Record<Column, string> = {
-  chords: 'chords: worked out from the piano and bass notes, not heard. C/E = C over an E bass, C5 = C and G without a third. A ? marks a chord that another one fits almost as well.',
+  chords: 'chords: worked out from the {parts} notes, not heard. C/E = C over an E bass, C5 = C and G without a third. A ? marks a chord that another one fits almost as well.',
   vocal: 'vocal: the lead. "2.5 A4" = A4 starts at beat 2.5 (C4 = middle C). ~A4 still sounds from the bar before, - is a rest. A ? marks a pitch that the singer does not hold clearly.',
   lyric: 'lyric: a syllable per vocal note, in the same order. ~ and - have none. A syllable in (brackets) has no note. "-" joins the syllables of a word, "/" starts a lyric line.',
   piano: 'piano: the top note of each stroke. C5+2 = two more notes under it.',
   bass: 'bass: written like the vocal. D2 x8/0.5 = eight times, one every 0.5 beat.',
   drums: 'drums: a group per beat, four places in each (three in a bar of triplets). K kick, S snare, g ghost note, T tom, h hat, C crash or ride, [KC] together, . nothing.',
+  other: 'other: the stem with the rest of the band, written like the piano, for each instrument. The instrument names are guesses, and a note can be under the wrong one.',
 };
 
 const TIMED_LYRIC = 'lyric: "2.5 la" = the syllable starts at beat 2.5. "-la" goes on with the word before it, "/la" starts a lyric line.';
@@ -129,13 +130,15 @@ export function formatSheet(sheet: SongSheet, options: SheetTextOptions = {}): s
 
   const held = { vocal: heldNotes(sheet.bars, 'vocal'), bass: heldNotes(sheet.bars, 'bass') };
   const plain = (items: ReadonlyArray<{ at: number; token: string }>): string[] => items.map((i) => `${num(i.at)} ${i.token}`);
+  const strokes = (notes: readonly SheetPianoNote[]): string => runs(notes.map((n) => ({ at: n.at, token: `${note(n.pitch)}${n.under > 0 ? `+${n.under}` : ''}` }))).join(', ');
   const cells = (b: SheetBar, i: number): Record<Column, string> => ({
     chords: b.chords?.map(chord).join(', ') ?? '',
     vocal: b.vocal ? plain(voice(b, b.vocal, held.vocal[i]!, note)).join(', ') : '',
     lyric: b.lyric ? lyricText(b, !sheet.lyricPaired) : '',
-    piano: b.piano ? runs(b.piano.map((n) => ({ at: n.at, token: `${note(n.pitch)}${n.under > 0 ? `+${n.under}` : ''}` }))).join(', ') : '',
+    piano: b.piano ? strokes(b.piano) : '',
     bass: b.bass ? runs(voice(b, b.bass, held.bass[i]!, note)).join(', ') : '',
     drums: b.drums && b.drums.length > 0 ? drumGrid(b) : '',
+    other: b.other?.map((t) => `${t.instrument}: ${strokes(t.notes)}`).join('; ') ?? '',
   });
 
   const shown = sheet.bars.map((bar, i) => ({ bar, cells: cells(bar, i) })).filter(({ bar }) => !limits || (bar.bar >= limits.from && bar.bar <= limits.to));
@@ -144,16 +147,17 @@ export function formatSheet(sheet: SongSheet, options: SheetTextOptions = {}): s
   const empty = shown.map((r) => columns.every((c) => r.cells[c] === ''));
   const hasLoud = sheet.bars.some((b) => b.loud !== null);
 
+  const sources = !sheet.parts.other ? 'piano and bass' : [...(['piano', 'bass'] as const).filter((p) => sheet.parts[p]), 'other'].join(', ').replace(/, (\w+)$/, ' and $1');
   const [first, second] = sheet.keys;
   const out = [
     `Song sheet: ${sheet.title}`,
     `${num(sheet.bpm)} BPM, ${sheet.meter} beats a bar, ${sheet.bars.at(-1)!.bar} bars, ${num(sheet.duration)} s.${first ? ` Key: ${keyName(first)}${first.score - second!.score < SURE_KEY ? '?' : ''} (fit ${first.score.toFixed(2)}; next ${keyName(second!)} ${second!.score.toFixed(2)}).` : ''}`,
-    ...(Object.keys(sheet.parts).length > 0 ? [`Read from the stems: ${Object.entries(sheet.parts).map(([p, n]) => `${p} ${n.notes} ${p === 'drums' ? 'hits' : 'notes'}${n.unsure ? ` (${n.unsure} unsure)` : ''}`).join(', ')}. A program read them and it makes mistakes; other instruments and backing vocals are not here.`] : []),
+    ...(Object.keys(sheet.parts).length > 0 ? [`Read from the stems: ${Object.entries(sheet.parts).map(([p, n]) => `${p} ${n.notes} ${p === 'drums' ? 'hits' : 'notes'}${n.unsure ? ` (${n.unsure} unsure)` : ''}${n.instruments?.length ? ` (${n.instruments.map((t) => `${t.name} ${t.notes}`).join(', ')})` : ''}`).join(', ')}. A program read them and it makes mistakes${sheet.parts.other ? '' : '; other instruments and backing vocals are not here'}.`] : []),
     ...sheet.warnings.map((w) => `! ${w}`),
     '',
     `Columns: ${['bar', 'start in seconds', ...(hasLoud ? ['loud'] : []), ...columns].join(' | ')}`,
     ...(hasLoud ? ['- loud: 0 to 9, the level of the whole mix next to the loudest bar. One digit per bar where a line stands for several.'] : []),
-    ...columns.map((c) => `- ${c === 'lyric' && !sheet.lyricPaired ? TIMED_LYRIC : LEGEND[c]}`),
+    ...columns.map((c) => `- ${c === 'lyric' && !sheet.lyricPaired ? TIMED_LYRIC : LEGEND[c].replace('{parts}', sources)}`),
     `- Beats count from 1. Notes are moved to the nearest quarter of a beat (a third in a bar of triplets).${fold ? ' "=12" is the same as in bar 12, "same as 9-16" repeats those bars in order.' : ''}`,
   ];
 

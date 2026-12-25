@@ -70,13 +70,15 @@ Commands
                  [--bpm <n>: time = beat * 60 / n instead of the beat grid]   [--encoding <label>: text encoding of track names, e.g. gbk]
   transcribe <song>  Write the notes of the song's stems (files.stems of user_input/prompt.yaml: vocal, piano, bass, drums) to
                  generated/transcription.json and generated/transcription.mid. The vocal gets one note per syllable of the calibrated lyrics.
-                 [--only <vocal,piano,bass,drums>: the other parts in the file stay]
+                 [--only <vocal,piano,bass,drums,other>: the other parts in the file stay. "other" (guitars, synths, ...) is read only when it is
+                 named here, by dettato, a Python program to install yourself: docs/transcribe.md]   [--dettato <path of that program>]
                  [--drum-method adtof|bands: adtof (default) is the more accurate, with non-commercial weights; bands uses no model]
-  transcribe --out <dir>  The same for loose files: --vocal, --piano, --bass, --drums <audio> (at least one)
+  transcribe --out <dir>  The same for loose files: --vocal, --piano, --bass, --drums, --other <audio> (at least one)
                  [--lyrics <lyrics.json with timed syllables>, for the vocal] [--beats <beats.json>: bars and tempo of the MIDI file]
-  sheet <song>   Print the song as text, a line per bar: chords, vocal notes and lyric, piano, bass, drums and loudness. Reads generated/
+  sheet <song>   Print the song as text, a line per bar: chords, vocal notes and lyric, piano, bass, drums, other and loudness. Reads generated/
                  (transcription.json, timing.ai.json, features.json) and the lead's timed lyrics. For readers that cannot hear the song.
                  [--bars <a-b>: only these bars] [--no-fold: print repeated bars in full] [--out <file>: write it there instead]
+                 [--no-other: without the notes of the "other" stem, also in the chords]
   version
 
 Global options: --json (machine-readable stdout), --device gpu|cpu (where prepare/solve run the models; default gpu, which uses
@@ -209,9 +211,12 @@ async function main(argv: string[]): Promise<number> {
       bass: { type: 'string' },
       drums: { type: 'string' },
       'drum-method': { type: 'string' },
+      other: { type: 'string' },
+      dettato: { type: 'string' },
       only: { type: 'string' },
       bars: { type: 'string' },
       'no-fold': { type: 'boolean' },
+      'no-other': { type: 'boolean' },
     },
   });
   if (values.help) {
@@ -322,12 +327,15 @@ async function main(argv: string[]): Promise<number> {
       const lines = (doc: Transcription): string => summary(doc).map((p) => `\n  ${p.part}: ${p.notes} ${p.part === 'drums' ? 'hits' : 'notes'}`).join('');
       const drumMethod = values['drum-method'] as DrumMethod | undefined;
       if (drumMethod !== undefined && !DRUM_METHODS.includes(drumMethod)) throw new UsageError(`--drum-method must be ${DRUM_METHODS.join(' or ')}, got "${drumMethod}".`);
+      const only = values.only?.split(',').map((p) => p.trim());
+      const { dettato } = values;
+      if (dettato !== undefined && values.other === undefined && !only?.includes('other')) throw new UsageError('--dettato is the program for the "other" stem: add --only other, or --other <audio> for a loose file.');
       if (positionals[0] === undefined) {
         const files: PartFiles = Object.fromEntries(PART_NAMES.flatMap((p) => (values[p] === undefined ? [] : [[p, [path.resolve(values[p])]]])));
-        if (Object.keys(files).length === 0) throw new UsageError('transcribe --out <dir> needs at least one of --vocal, --piano, --bass and --drums.');
+        if (Object.keys(files).length === 0) throw new UsageError('transcribe --out <dir> needs at least one of --vocal, --piano, --bass, --drums and --other.');
         const beats = values.beats === undefined ? null : loadBeatGrid(path.resolve(values.beats));
         const lyrics = values.lyrics === undefined ? null : readTimedLyrics(path.resolve(values.lyrics));
-        const doc = await transcribe(files, { device, onProgress: say, lyrics, drumMethod });
+        const doc = await transcribe(files, { device, onProgress: say, lyrics, drumMethod, dettato });
         const [out, midi] = [path.join(path.resolve(dir), 'transcription.json'), path.join(path.resolve(dir), 'transcription.mid')];
         writeTranscription(out, midi, doc, beats);
         emit({ out, midi, parts: summary(doc) }, `Wrote ${out} and ${path.basename(midi)}:${lines(doc)}`);
@@ -335,9 +343,8 @@ async function main(argv: string[]): Promise<number> {
       }
       if (values.out !== undefined || PART_NAMES.some((p) => values[p] !== undefined)) throw new UsageError('transcribe <song> reads the stems of prompt.yaml and writes to generated/. For loose files leave out the song folder and give --out <dir>.');
       const song = songFolder(dir);
-      const only = values.only?.split(',').map((p) => p.trim());
       for (const p of only ?? []) if (!(PART_NAMES as readonly string[]).includes(p)) throw new UsageError(`--only takes ${PART_NAMES.join(', ')}, got "${p}".`);
-      const r = await transcribeSong(song, { device, onProgress: say, only: only as PartName[] | undefined, drumMethod });
+      const r = await transcribeSong(song, { device, onProgress: say, only: only as PartName[] | undefined, drumMethod, dettato });
       emit(
         { out: r.jsonFile, midi: r.midiFile, transcribed: r.done, withoutStem: r.missing, parts: summary(r.doc) },
         `Wrote ${r.jsonFile} and ${path.basename(r.midiFile)}:${lines(r.doc)}${r.missing.length ? `\nNo stem in prompt.yaml for: ${r.missing.join(', ')}.` : ''}`,
@@ -349,7 +356,7 @@ async function main(argv: string[]): Promise<number> {
       const m = /^(\d+)(?:-(\d+))?$/.exec(values.bars ?? '0');
       if (!m) throw new UsageError(`--bars must look like 9-16 or 9, got "${values.bars}".`);
       const bars = values.bars === undefined ? undefined : { from: Number(m[1]), to: Number(m[2] ?? m[1]) };
-      const sheet = songSheet(song);
+      const sheet = songSheet(song, { other: values['no-other'] !== true });
       if (bars && !sheet.bars.some((b) => b.bar >= bars.from && b.bar <= bars.to)) throw new UsageError(`--bars ${values.bars}: the song has bars ${sheet.bars[0]!.bar} to ${sheet.bars.at(-1)!.bar}.`);
       const text = formatSheet(sheet, { bars, fold: values['no-fold'] !== true });
       if (values.out === undefined) {
