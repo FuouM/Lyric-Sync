@@ -243,7 +243,9 @@ A MIDI tick is a musical position. Song beat = tick / division + offset. The MID
                "notes": [{ "start": 0.7241, "end": 1.0312, "pitch": 69, "velocity": 0.55 }],
                "pedals": [{ "pedal": "sustain", "start": 0.7, "end": 1.9 }] },
     "bass": { "source": ["bass.wav"], "method": "tsumugi bass_v2", "notes": [] },
-    "drums": { "source": ["drums.wav"], "method": "adtof", "hits": [{ "time": 7.2731, "drum": "kick", "velocity": 0.88 }] }
+    "drums": { "source": ["drums.wav"], "method": "adtof", "hits": [{ "time": 7.2731, "drum": "kick", "velocity": 0.88 }] },
+    "other": { "source": ["other.wav"], "method": "dettato", "tracks": [{ "name": "electric guitar", "program": 26 }],
+               "notes": [{ "track": 0, "start": 4.0136, "end": 4.5091, "pitch": 64, "velocity": 0.91 }] }
   } }
 ```
 
@@ -251,8 +253,9 @@ A MIDI tick is a musical position. Song beat = tick / division + offset. The MID
 - `line` is the `i` of the lyric line, `word` the index in the line, `syllable` the index in the word. Without lyrics these and `text` are absent. A syllable without a pitch has no note.
 - `confidence` is the share of the syllable whose measured pitch is within a semitone of `pitch`.
 - `pedal` is `sustain` or `soft`. `drum` is `kick`, `snare`, `tom`, `hat` or `cymbal` (a crash or a ride) with the method `adtof`, and `kick`, `snare`, `ghost`, `hat` or `crash` with `band levels`.
+- `other` is there only after `--only other`. `track` is the index in `tracks`, `name` and `program` (General MIDI, 0 to 127) are dettato's guess of the instrument, and `velocity` is how sure it is of the note, not its loudness.
 
-`generated/transcription.mid` has the same notes: a tempo track and a track per part, with the syllables as lyric events, the pedals as controllers 64 and 67, and the drums on channel 10 with General MIDI keys (ghost notes are soft snares). It starts at 0 s of the song. Its tempo map follows the beats and downbeats of `generated/timing.ai.json`, so the notes keep their times and line up with the bars of a DAW. Without beats it is at 120 BPM.
+`generated/transcription.mid` has the same notes: a tempo track and a track per part (`other`: a track per instrument), with the syllables as lyric events, the pedals as controllers 64 and 67, and the drums on channel 10 with General MIDI keys (ghost notes are soft snares). It starts at 0 s of the song. Its tempo map follows the beats and downbeats of `generated/timing.ai.json`, so the notes keep their times and line up with the bars of a DAW. Without beats it is at 120 BPM.
 
 `writeMidi(tracks, grid)` of `lyricsync/formats` writes such a file from any notes in seconds.
 

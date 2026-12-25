@@ -1,6 +1,6 @@
 // src/transcribe/index.ts
 // `lyricsync transcribe`: the notes of a song's stems. Vocal: RMVPE, one note per syllable of the lyrics. Piano: Transkun. Bass: tsumugi.
-// Drums: ADTOF, or rules on the spectrum. See docs/transcribe.md.
+// Drums: ADTOF, or rules on the spectrum. The "other" stem, only when asked for: dettato, if the user has it. See docs/transcribe.md.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { InferenceDevice } from 'beatsync';
@@ -9,16 +9,18 @@ import { writeMidi, type MidiOutGrid, type MidiOutTrack } from '../formats/midi-
 import { readLeadLyrics, readSongPrompt, readTimingAi, readTranscription, songFolderPaths } from '../song-folder.ts';
 import { loadStereo, monoOf } from './audio.ts';
 import { BASS_SAMPLE_RATE, transcribeBass } from './bass.ts';
+import { DETTATO_SAMPLE_RATE, transcribeOther } from './dettato.ts';
 import { DRUMS_SAMPLE_RATE, transcribeDrums } from './drums.ts';
 import { PIANO_SAMPLE_RATE, transcribePiano } from './piano.ts';
-import { PART_NAMES, round3, roundTime, type DrumKind, type DrumMethod, type PartName, type TranscribedNote, type Transcription } from './types.ts';
+import { DEFAULT_PARTS, PART_NAMES, round3, roundTime, type DrumKind, type DrumMethod, type PartName, type TranscribedNote, type Transcription } from './types.ts';
 import { transcribeVocal } from './vocal.ts';
 
 export { loadStereo, type StereoAudio } from './audio.ts';
 export { transcribeBass } from './bass.ts';
+export { dettatoNotes, transcribeOther, type DettatoOptions } from './dettato.ts';
 export { transcribeDrums } from './drums.ts';
 export { transcribePiano } from './piano.ts';
-export { DRUM_KINDS, DRUM_METHODS, parseTranscription, PART_NAMES, type DrumMethod, type PartName } from './types.ts';
+export { DEFAULT_PARTS, DRUM_KINDS, DRUM_METHODS, parseTranscription, PART_NAMES, type DrumMethod, type PartName } from './types.ts';
 export { transcribeVocal } from './vocal.ts';
 
 export interface TranscribeOptions {
@@ -28,6 +30,8 @@ export interface TranscribeOptions {
   lyrics?: CalibrationDoc | null;
   /** What reads the drums (default `adtof`). `bands` needs no model and has no non-commercial part. */
   drumMethod?: DrumMethod;
+  /** The dettato program that reads the "other" stem (default `dettato`, on PATH). */
+  dettato?: string;
 }
 
 /** The files of each part; several files of one part are added together. */
@@ -38,11 +42,19 @@ const rounded = <T extends TranscribedNote>(notes: readonly T[]): T[] =>
 
 /** Transcribes the given stems. */
 export async function transcribe(files: PartFiles, options: TranscribeOptions = {}): Promise<Transcription> {
-  const { device = 'gpu', onProgress, lyrics = null, drumMethod = 'adtof' } = options;
+  const { device = 'gpu', onProgress, lyrics = null, drumMethod = 'adtof', dettato } = options;
   const parts: Transcription['parts'] = {};
   // Every file is looked for before the first model runs.
   for (const f of Object.values(files).flat()) if (!fs.existsSync(f)) throw new Error(`Stem not found: ${f}`);
-  for (const name of PART_NAMES) {
+  // First, so that a missing dettato stops the run before the minutes of the other models.
+  let other: Transcription['parts']['other'];
+  if (files.other && files.other.length > 0) {
+    const source = files.other.map((f) => path.basename(f));
+    onProgress?.(`other: ${source.join(' + ')} (dettato; its first run downloads its models)`);
+    const { tracks, notes } = await transcribeOther(loadStereo(files.other, DETTATO_SAMPLE_RATE), { command: dettato, device, onProgress });
+    other = { source, method: 'dettato', tracks, notes: rounded(notes) };
+  }
+  for (const name of DEFAULT_PARTS) {
     const list = files[name];
     if (!list || list.length === 0) continue;
     const source = list.map((f) => path.basename(f));
@@ -66,16 +78,19 @@ export async function transcribe(files: PartFiles, options: TranscribeOptions = 
       parts.drums = { source, method: drumMethod === 'adtof' ? 'adtof' : 'band levels', hits: hits.map((h) => ({ ...h, time: roundTime(h.time), velocity: round3(h.velocity) })) };
     }
   }
+  if (other) parts.other = other;
   return { v: 1, parts };
 }
 
 const DRUM_KEYS: Record<DrumKind, number> = { kick: 36, snare: 38, ghost: 38, tom: 47, hat: 42, crash: 49, cymbal: 49 };
+/** MIDI channels of the instruments in the "other" stem. With more than 12 of them some share one. */
+const OTHER_CHANNELS = [3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15];
 /** Length of a drum note in the MIDI file. */
 const DRUM_SECONDS = 0.05;
 
-/** The transcription as a MIDI file: a track per part, on the beats of `grid` (120 BPM without one). */
+/** The transcription as a MIDI file: a track per part (per instrument in `other`), on the beats of `grid` (120 BPM without one). */
 export function transcriptionMidi(doc: Transcription, grid: MidiOutGrid | null = null): Uint8Array {
-  const { vocal, piano, bass, drums } = doc.parts;
+  const { vocal, piano, bass, drums, other } = doc.parts;
   const tracks: MidiOutTrack[] = [];
   if (vocal) tracks.push({ name: 'Vocal', channel: 0, program: 53, notes: vocal.notes.map((n) => ({ ...n, ...(n.text === undefined ? {} : { lyric: n.text }) })) });
   if (piano) {
@@ -87,6 +102,7 @@ export function transcriptionMidi(doc: Transcription, grid: MidiOutGrid | null =
   }
   if (bass) tracks.push({ name: 'Bass', channel: 2, program: 33, notes: bass.notes });
   if (drums) tracks.push({ name: 'Drums', channel: 9, notes: drums.hits.map((h) => ({ start: h.time, end: h.time + DRUM_SECONDS, pitch: DRUM_KEYS[h.drum], velocity: h.velocity })) });
+  other?.tracks.forEach((t, i) => tracks.push({ name: `Other: ${t.name}`, channel: OTHER_CHANNELS[i % OTHER_CHANNELS.length]!, program: t.program, notes: other.notes.filter((n) => n.track === i) }));
   return writeMidi(tracks, grid);
 }
 
@@ -116,14 +132,15 @@ export interface SongTranscription {
 
 /**
  * Transcribes the stems of a song folder (files.stems of user_input/prompt.yaml: vocal, piano, bass, drums) into
- * generated/transcription.json and .mid. `only` limits it to some parts; the parts already in the file stay. The vocal is the lead's
- * (main_vocal), with the syllables of the lead's calibrated lyrics, or of the last solve (generated/lyrics.json).
+ * generated/transcription.json and .mid. `only` names the parts to read instead, and is the only way to get `other`; the parts already in
+ * the file stay. The vocal is the lead's (main_vocal), with the syllables of the lead's calibrated lyrics, or of the last solve
+ * (generated/lyrics.json).
  */
 export async function transcribeSong(dir: string, options: Omit<TranscribeOptions, 'lyrics'> & { only?: readonly PartName[] } = {}): Promise<SongTranscription> {
   const paths = songFolderPaths(dir);
   const { stems } = readSongPrompt(dir);
-  const wanted = options.only ?? PART_NAMES;
-  const all: Record<PartName, string[]> = { vocal: stems.mainVocal ? [stems.mainVocal] : [], piano: stems.piano, bass: stems.bass, drums: stems.drums };
+  const wanted = options.only ?? DEFAULT_PARTS;
+  const all: Record<PartName, string[]> = { vocal: stems.mainVocal ? [stems.mainVocal] : [], piano: stems.piano, bass: stems.bass, drums: stems.drums, other: stems.other };
   const missing = wanted.filter((p) => all[p].length === 0);
   const done = PART_NAMES.filter((p) => wanted.includes(p) && all[p].length > 0);
   if (done.length === 0) throw new Error(`${paths.promptFile} names no stem for ${wanted.join(', ')} (files.stems).`);

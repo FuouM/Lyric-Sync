@@ -1,6 +1,7 @@
 // src/sheet/harmony.ts
-// Chords and key from the piano and bass notes. No model: the notes of each beat are added up by pitch class, and the chords are the
-// chain that explains them best, with a cost for every change. What was measured and where it goes wrong: docs/sheet.md.
+// Chords and key from the piano and bass notes, and those of the "other" stem when it was transcribed. No model: the notes of each beat
+// are added up by pitch class, and the chords are the chain that explains them best, with a cost for every change. What was measured and
+// where it goes wrong: docs/sheet.md.
 // No Node or Bun imports.
 import type { PedalSpan, TranscribedNote } from '../transcribe/types.ts';
 
@@ -103,19 +104,22 @@ function ringEnds(notes: readonly Pitched[], pedals: readonly PedalSpan[]): Map<
   return out;
 }
 
-/** The chords of a song. Beats in which nothing plays keep the chord before them, up to a bar. */
-export function findChords(grid: BeatEdges, piano: readonly Pitched[], pedals: readonly PedalSpan[], bass: readonly Pitched[], tuning: Tuning = TUNING): ChordSpan[] {
+/**
+ * The chords of a song. Beats in which nothing plays keep the chord before them, up to a bar. `other` counts like the piano, but the
+ * piano's pedal does not hold it.
+ */
+export function findChords(grid: BeatEdges, piano: readonly Pitched[], pedals: readonly PedalSpan[], bass: readonly Pitched[], tuning: Tuning = TUNING, other: readonly Pitched[] = []): ChordSpan[] {
   const { edges, inBar } = grid;
   const count = edges.length - 1;
-  const keys = byStart(piano);
+  const keys = byStart([...piano, ...other]);
   const low = byStart(bass);
   const all = Array.from({ length: count }, () => new Array<number>(12).fill(0));
   const lows = Array.from({ length: count }, () => new Array<number>(12).fill(0));
-  const rings = ringEnds(keys, pedals);
+  const rings = new Map([...ringEnds(byStart(piano), pedals), ...other.map((n) => [n, n.end] as const)]);
   addNotes(all, edges, keys, tuning.fade, (n) => n.start, (n) => n.end, 1);
   addNotes(all, edges, keys, tuning.fade, (n) => n.end, (n) => rings.get(n)!, tuning.pedal);
   addNotes(lows, edges, low, tuning.fade, (n) => n.start, (n) => n.end, 1);
-  // Without a bass in the beat its lowest piano note counts as one.
+  // Without a bass in the beat the lowest of the other notes counts as one.
   const lowest = new Array<number>(count).fill(Infinity);
   let first = 0;
   for (const n of keys) {

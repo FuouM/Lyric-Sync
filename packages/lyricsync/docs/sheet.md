@@ -1,9 +1,9 @@
 # The song as text (`lyricsync sheet`)
 
-`sheet` prints a song as text, a line per bar: chords, vocal notes and lyric, piano, bass, drums and loudness. It is for a reader that cannot hear the song, such as an AI agent that plans a video or edits the lyrics. It runs no model and no audio. It reads what the other commands wrote.
+`sheet` prints a song as text, a line per bar: chords, vocal notes and lyric, piano, bass, drums, other instruments and loudness. It is for a reader that cannot hear the song, such as an AI agent that plans a video or edits the lyrics. It runs no model and no audio. It reads what the other commands wrote.
 
 ```bash
-lyricsync sheet <song> [--bars 33-48] [--no-fold] [--out <file>] [--json]
+lyricsync sheet <song> [--bars 33-48] [--no-fold] [--no-other] [--out <file>] [--json]
 ```
 
 | File of the song folder | What the sheet takes from it | Without it |
@@ -13,7 +13,7 @@ lyricsync sheet <song> [--bars 33-48] [--no-fold] [--out <file>] [--json]
 | `user_input/lyrics.calibrated.json`, or `generated/lyrics.json` (the last solve) | the syllables and the sections | no lyric and no sections |
 | `generated/features.json` | the loudness | no loudness |
 
-Nothing is written unless you pass `--out`, so a sheet is never older than its files. `--bars` prints some bars only. `--no-fold` prints repeated bars in full. `--json` prints the bars as data (`SongSheet` in `src/sheet/sheet.ts`), not folded.
+Nothing is written unless you pass `--out`, so a sheet is never older than its files. `--bars` prints some bars only. `--no-fold` prints repeated bars in full. `--no-other` leaves out the notes of the "other" stem, also from the chords and the key. `--json` prints the bars as data (`SongSheet` in `src/sheet/sheet.ts`), not folded.
 
 ## Example
 
@@ -43,11 +43,23 @@ Columns: bar | start in seconds | loud | chords | vocal | lyric | piano | bass |
 - **Chord names:** `C5` is an open fifth (C and G, no third), not the note C5. `C/E` is C over an E bass.
 - **`!`** lines say what is missing, or which files do not agree.
 
+## The "other" stem
+
+After `lyricsync transcribe <song> --only other` ([transcribe.md](transcribe.md#the-other-stem-dettato)) there is one more column, with the instruments that dettato found in the stem. Each is written like the piano, the top note of a stroke and how many are under it:
+
+```
+electric guitar: 1 C5+2, 3 D5+2; synth pad: 1 E4+3
+```
+
+The instrument names are guesses. The notes also count for the chords and the key, like the piano's but without its pedal, so a song without a piano stem gets chords. Instruments with a General MIDI program of 112 or more (percussion and sound effects) do not count.
+
+It has not been measured whether the chords get better or worse with these notes. To see what they change, print the sheet with and without `--no-other`.
+
 ## Chords and key
 
-For each beat the piano and bass notes are added up by pitch class: louder notes count more, a note fades after its start, and a note that only the sustain pedal holds counts half. Each of 132 chords (12 roots; major, minor, 7, maj7, m7, sus4, sus2, dim, m7b5, aug and open fifth) gets a score per beat: notes in the chord add to it, notes outside it and missing chord tones take away, and the lowest note counts extra when it is the root. The chords are the best chain, where a change costs least on a downbeat and most on beats 2 and 4. The constants were set by hand. A search over them, one at a time, on 91 other songs of the set below found nothing better by more than 0.3 points.
+For each beat the piano and bass notes (and those of the "other" stem, when there are any) are added up by pitch class: louder notes count more, a note fades after its start, and a note that only the sustain pedal holds counts half. Each of 132 chords (12 roots; major, minor, 7, maj7, m7, sus4, sus2, dim, m7b5, aug and open fifth) gets a score per beat: notes in the chord add to it, notes outside it and missing chord tones take away, and the lowest note counts extra when it is the root. The chords are the best chain, where a change costs least on a downbeat and most on beats 2 and 4. The constants were set by hand. A search over them, one at a time, on 91 other songs of the set below found nothing better by more than 0.3 points.
 
-The key is the one whose usual use of the 12 notes (Albrecht and Shanahan, 2013) is most like the time each note sounds in the vocal, piano and bass. A section says `here more like ...` when another key fits its notes far better.
+The key is the one whose usual use of the 12 notes (Albrecht and Shanahan, 2013) is most like the time each note sounds in the vocal, piano, bass and other. A section says `here more like ...` when another key fits its notes far better.
 
 ### How well it works
 
@@ -67,7 +79,7 @@ These are clean notes from a MIDI file. **It has not been measured on notes that
 ### Where to expect mistakes
 
 - **Relative keys:** a song that moves between C major and A minor has the same notes in both.
-- **Chords of a guitar or a synth** are not in the piano and bass stems. Where neither plays, there is no chord; where only the bass plays, the chord is a guess and gets a `?`.
+- **Chords of a guitar or a synth** are not in the piano and bass stems. They are here only with the ["other" stem](#the-other-stem). Where nothing but the vocal and drums is transcribed, there is no chord; where only the bass plays, the chord is a guess and gets a `?`.
 - **Sevenths, sus and slash chords:** a passing note can look like a seventh, and a melody played on the piano counts like the chord under it.
 - **Fast changes:** a chord of less than a beat is not found, and a change on beat 2 or 4 needs clear notes.
 - **A distorted or very busy piano stem**, and stems split from a mix, give wrong notes, and those give wrong chords.
@@ -75,6 +87,6 @@ These are clean notes from a MIDI file. **It has not been measured on notes that
 
 ## Limits
 
-- It says what plays, not how it sounds: no instrument sounds, effects, mood or mix. Instruments other than the piano, bass and drums, and backing vocals, are not in the transcription.
+- It says what plays, not how it sounds: no instrument sounds, effects, mood or mix. Instruments other than the piano, bass and drums are in the transcription only when dettato read them, and backing vocals are not.
 - The vocal is the lead's.
 - Notes shorter than a quarter of a beat and expressive timing are rounded away. The exact times are in `generated/transcription.json`.

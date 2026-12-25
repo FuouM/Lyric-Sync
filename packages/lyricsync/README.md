@@ -103,7 +103,7 @@ Each reader checks the file. A missing file gives an error with the full path of
 lyricsync transcribe <song>       # writes generated/transcription.json and .mid: a pitch per sung syllable, piano, bass and drums
 ```
 
-See [docs/transcribe.md](docs/transcribe.md) for loose files, the models, what was measured and the limits.
+With [dettato](https://github.com/kobimusic/dettato) installed, `--only other` adds the guitars, synths and other instruments. See [docs/transcribe.md](docs/transcribe.md) for that, loose files, the models, what was measured and the limits.
 
 ### The song as text
 

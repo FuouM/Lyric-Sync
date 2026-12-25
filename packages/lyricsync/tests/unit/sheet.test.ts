@@ -104,6 +104,45 @@ describe('a song sheet', () => {
   });
 });
 
+describe('the "other" stem', () => {
+  const chordsOf = (s: SheetInput): string[] => buildSheet(s).bars.map((b) => (b.chords ?? []).map((c) => `${c.at} ${c.root}${c.quality}`).join(', '));
+  /** Moves the piano notes to a guitar of the "other" stem. A guitar has no pedal: its notes ring on for the chord. */
+  const asGuitar = (s: SheetInput): void => {
+    const { parts } = s.transcription!;
+    const notes = parts.piano!.notes.map((n) => ({ ...n, track: 0, end: n.start + 0.5 }));
+    parts.other = { source: ['o.wav'], method: 'dettato', tracks: [{ name: 'electric guitar', program: 26 }], notes };
+    delete parts.piano;
+  };
+
+  test('gives the chords and the key of a song without a piano', () => {
+    const s = song(asGuitar);
+    expect(chordsOf(s)).toEqual(chordsOf(twinkle()));
+    const t = sheetText(s);
+    expect(t).toContain('Key: C major (fit');
+    expect(t).not.toContain('Chords need the piano');
+    expect(t).toContain('chords: worked out from the bass and other notes');
+    expect(t).toContain(', other 66 notes (electric guitar 66). A program read them and it makes mistakes.');
+    expect(row(t, 3).slice(3)).toEqual(['1 C', '1 C4, 2 C4, 3 G4, 4 G4', 'Twin-kle twin-kle', '1 C2', '[KC].h. S.h. K.K. S.h.', 'electric guitar: 1 C4, 1.5 E4, 2 G4']);
+  });
+
+  test('lists the instruments that play in the bar, and keeps sound effects out of the chords', () => {
+    const s = song((x) => {
+      const at = time(3);
+      x.transcription!.parts.other = {
+        source: [],
+        method: 'dettato',
+        tracks: [{ name: 'synth pad', program: 88 }, { name: 'sound effect', program: 120 }],
+        notes: [...[60, 64, 67].map((pitch) => ({ track: 0, start: at, end: at + 2, pitch, velocity: 0.8 })), ...[61, 66, 68, 70].map((pitch) => ({ track: 1, start: at, end: at + 8, pitch, velocity: 1 }))],
+      };
+    });
+    const t = sheetText(s);
+    expect(chordsOf(s)).toEqual(chordsOf(twinkle()));
+    expect(row(t, 3).at(-1)).toBe('synth pad: 1 G4+2; sound effect: 1 A#4+3');
+    expect(row(t, 4).at(-1)).toBe('');
+    expect(t).toContain('worked out from the piano, bass and other notes');
+  });
+});
+
 describe('notes in a bar', () => {
   /** A bass line of [beat from 0, beats, key] on a grid of 4/4 bars at 60 BPM. */
   const bass = (notes: Array<[number, number, number]>, extra: Partial<SheetInput> = {}): string =>
@@ -211,6 +250,11 @@ describe('songSheet', () => {
     put('generated/lyrics.json', { lines: s.lyrics!.lines });
     expect(songSheet(dir).sections.map((x) => x.name)).toEqual(['']);
     put('user_input/lyrics.calibrated.json', s.lyrics);
-    expect(songSheet(dir)).toEqual({ ...buildSheet(s), title: path.basename(dir) });
+    const plain = { ...buildSheet(s), title: path.basename(dir) };
+    expect(songSheet(dir)).toEqual(plain);
+    const { transcription } = s;
+    put('generated/transcription.json', { v: 1, parts: { ...transcription!.parts, other: { source: [], method: 'dettato', tracks: [{ name: 'organ', program: 16 }], notes: [{ track: 0, start: 5, end: 9, pitch: 61, velocity: 1 }] } } });
+    expect(songSheet(dir).parts.other).toEqual({ notes: 1, instruments: [{ name: 'organ', notes: 1 }] });
+    expect(songSheet(dir, { other: false })).toEqual(plain);
   });
 });
