@@ -23,7 +23,7 @@ lyricsync review  <ws> [--top 5]
 lyricsync anchor  <ws> --line N [--start S] [--end S] | --boundary N:J=S ... | --import F --level line|word|syllable|flagged [--lines a,b] [--skip-lines a,b] | --clear [--line N] | --list
 lyricsync status  <ws>
 lyricsync run     <ws> <init options> [--anchors-from F --level L] [--out lyrics.json]   # init + prepare + solve
-lyricsync transcribe <song> [--only vocal,piano,bass,drums] [--drum-method adtof|bands]   # notes of the stems as JSON and MIDI (docs/transcribe.md); not needed for timing. bands: drums without the non-commercial model
+lyricsync transcribe <song> [--only vocal,piano,bass,drums] [--drum-method adtof|adt-str|combined|bands]   # notes of the stems as JSON and MIDI (docs/transcribe.md); not needed for timing. bands: drums without the non-commercial model; combined: better toms, needs an exported model
 lyricsync sheet     <song> [--bars 33-48] [--no-fold] [--out F]   # the song as text, a line per bar; run it WITHOUT --json to read it
 ```
 

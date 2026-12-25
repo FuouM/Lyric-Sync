@@ -9,7 +9,8 @@ import { writeMidi } from '../../src/formats/midi-write.ts';
 import { readTranscription, songFolderPaths } from '../../src/song-folder.ts';
 import { joinPieces, type NotePiece } from '../../src/transcribe/bass.ts';
 import { ADTOF_BANDS, adtofSpectrogram, pickPeaks } from '../../src/transcribe/adtof.ts';
-import { drumsByBands } from '../../src/transcribe/drums.ts';
+import { ADT_STR_BANDS, ADT_STR_FRAMES, ADT_STR_SAMPLE_RATE, ADT_STR_WINDOW, adtStrSpectrogram, readTokens } from '../../src/transcribe/adt-str.ts';
+import { drumsByBands, withoutRepeats, withTomsOf } from '../../src/transcribe/drums.ts';
 import { transcribeSong, transcriptionMidi } from '../../src/transcribe/index.ts';
 import { continuousBernoulliMean, decodeIntervals, endFeatures, type Interval } from '../../src/transcribe/semi-crf.ts';
 import { parseTranscription, type Transcription } from '../../src/transcribe/types.ts';
@@ -141,6 +142,37 @@ describe('the input and output of ADTOF', () => {
     expect(pickPeaks(x, 0.95)).toEqual([]);
     // a steady level is no stroke
     expect(pickPeaks(new Float32Array(60).fill(0.9), 0.3)).toEqual([]);
+  });
+});
+
+describe('the input and output of ADT_STR', () => {
+  test('a tone is loudest in the filter of its pitch, and silence is all 0', () => {
+    const at = (hz: number): number => {
+      const s = adtStrSpectrogram(Float32Array.from({ length: ADT_STR_WINDOW }, (_, i) => Math.sin((2 * Math.PI * hz * i) / ADT_STR_SAMPLE_RATE)));
+      expect(s.length).toBe(246 * 128);
+      const row = s.subarray(100 * ADT_STR_BANDS, 101 * ADT_STR_BANDS);
+      return row.indexOf(Math.max(...row));
+    };
+    expect(ADT_STR_FRAMES).toBe(246);
+    const mel = (hz: number): number => 2595 * Math.log10(1 + hz / 700);
+    for (const hz of [500, 1000, 4000, 9000]) expect(Math.abs(at(hz) - (((mel(hz) - mel(20)) / (mel(12000) - mel(20))) * 129 - 1))).toBeLessThan(1);
+    expect(Math.max(...adtStrSpectrogram(new Float32Array(ADT_STR_WINDOW)))).toBeLessThan(0.01);
+    expect(() => adtStrSpectrogram(new Float32Array(10))).toThrow('windows of 61440');
+  });
+
+  test('tokens: a time, a drum and a velocity for each hit', () => {
+    // 0.10 s bass drum, 0.10 s crash, 1.20 s floor tom, 1.30 s cowbell (left out), end, and what follows it
+    const tokens = [2, 14, 335, 500, 14, 346, 480, 124, 341, 450, 134, 352, 450, 3, 54, 335, 500];
+    expect(readTokens(tokens)).toEqual([{ time: 0.105, drum: 'kick' }, { time: 0.105, drum: 'crash' }, { time: 1.205, drum: 'tom' }]);
+    // silence, a time without a drum, and a hit without a velocity
+    expect(readTokens([2, 0, 3])).toEqual([]);
+    expect(readTokens([2, 14, 24, 338, 3])).toEqual([{ time: 0.205, drum: 'snare' }]);
+  });
+
+  test('one stroke named twice is one hit, and combined takes only the toms', () => {
+    const hit = (time: number, drum: 'kick' | 'tom' | 'hat') => ({ time, drum, velocity: 1 });
+    expect(withoutRepeats([hit(1, 'kick'), hit(1.01, 'kick'), hit(1.01, 'tom'), hit(1.05, 'kick')])).toEqual([hit(1, 'kick'), hit(1.01, 'tom'), hit(1.05, 'kick')]);
+    expect(withTomsOf([hit(1, 'kick'), hit(2, 'tom')], [hit(0.5, 'tom'), hit(1.5, 'hat')])).toEqual([hit(0.5, 'tom'), hit(1, 'kick')]);
   });
 });
 

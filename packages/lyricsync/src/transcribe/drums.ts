@@ -1,6 +1,8 @@
 // src/transcribe/drums.ts
-// The hits of a drum stem. Two methods:
+// The hits of a drum stem. The methods:
 //   adtof   (default) the network of adtof.ts finds the hits, and the band levels below give their velocity. Non-commercial weights.
+//   adt-str the network of adt-str.ts finds the hits, with the same velocities. Better on toms, worse on hats and cymbals.
+//   combined  the toms of adt-str, everything else of adtof.
 //   bands   no model: the rules below. For commercial use, or without the model file. It finds clearly less on kits other than the one it
 //           was tuned on (docs/transcribe.md).
 //
@@ -13,6 +15,7 @@
 //    120 Hz; a ghost note is a soft snare stroke; a hat is loud above 7 kHz.
 // A hat under a snare or a crash is not listed: the louder drum covers it.
 import { fft1024, HANN_WINDOW } from 'beatsync';
+import { adtStrHits, type AdtStrDrum } from './adt-str.ts';
 import { adtofHits, type AdtofDrum } from './adtof.ts';
 import type { DrumHit, DrumKind, DrumMethod } from './types.ts';
 
@@ -78,12 +81,13 @@ function stemLevels(x: Float32Array, loud: number): Float32Array[] {
   return bandLevels(padded, LOUD_HIT / loud);
 }
 
-/** The bands that a drum of ADTOF is loud in, and the level in dB of a full stroke there. */
-const STROKE: Record<AdtofDrum, { bands: readonly number[]; full: number }> = {
+/** The bands that a drum is loud in, and the level in dB of a full stroke there. */
+const STROKE: Record<AdtofDrum | AdtStrDrum, { bands: readonly number[]; full: number }> = {
   kick: { bands: [0, 1], full: -16 },
   snare: { bands: [3, 6, 7], full: -21 },
   tom: { bands: [1, 2, 3], full: -16 },
   hat: { bands: [9, 10], full: -33 },
+  crash: { bands: [9, 10], full: -28 },
   cymbal: { bands: [9, 10], full: -28 },
 };
 /** ADTOF hears less in a soft stem (F1 0.90 on real drummers falls to 0.58 when it is 20 dB softer), so its input has this usual loud hit. */
@@ -91,27 +95,70 @@ const ADTOF_LOUD_HIT = 0.2;
 /** A hat or a cymbal must make the bands above 7 kHz rise by this much (dB). Without it the network goes on with a steady hat where none is played. */
 const AIR_RISE = 2;
 
+const loudestIn = (band: Float32Array, from: number, to: number): number => band.subarray(Math.max(0, from), Math.max(1, to)).reduce((m, v) => Math.max(m, v), -Infinity);
+/** The velocity of a stroke, from the level in the bands of its drum around frame `at`. */
+function strokeVelocity(bands: readonly Float32Array[], drum: keyof typeof STROKE, at: number): number {
+  const { bands: own, full } = STROKE[drum];
+  return Math.min(1, 10 ** ((Math.max(...own.map((j) => loudestIn(bands[j]!, at - 4, at + 7))) - full) / 20));
+}
+
 /** The hits that ADTOF finds in a mono drum stem at 44.1 kHz, sorted by time. */
 export async function drumsByAdtof(x: Float32Array): Promise<DrumHit[]> {
   const loud = loudHitLevel(x);
   if (loud === 0) return [];
   const bands = stemLevels(x, loud);
-  const loudest = (j: number, from: number, to: number): number => bands[j]!.subarray(Math.max(0, from), Math.max(1, to)).reduce((m, v) => Math.max(m, v), -Infinity);
   const hits = (await adtofHits(x.map((v) => (v * ADTOF_LOUD_HIT) / loud))).flatMap(({ time, drum }): DrumHit[] => {
     const at = Math.round((time * DRUMS_SAMPLE_RATE) / HOP);
     if (drum === 'hat' || drum === 'cymbal') {
-      const rise = [9, 10].map((j) => loudest(j, at - 6, at + 11) - bands[j]!.subarray(Math.max(0, at - 16), Math.max(1, at - 5)).reduce((m, v) => Math.min(m, v), Infinity));
+      const rise = [9, 10].map((j) => loudestIn(bands[j]!, at - 6, at + 11) - bands[j]!.subarray(Math.max(0, at - 16), Math.max(1, at - 5)).reduce((m, v) => Math.min(m, v), Infinity));
       if (Math.max(...rise) < AIR_RISE) return [];
     }
-    const { bands: own, full } = STROKE[drum];
-    const level = Math.max(...own.map((j) => loudest(j, at - 4, at + 7)));
-    return [{ time, drum, velocity: Math.min(1, 10 ** ((level - full) / 20)) }];
+    return [{ time, drum, velocity: strokeVelocity(bands, drum, at) }];
   });
   return hits.sort((a, b) => a.time - b.time);
 }
 
+/** Two strokes of one drum closer than this are one: ADT_STR can name one stroke twice, as two kinds of kick for example. */
+const SAME_STROKE = 0.025;
+
+/** The hits without the ones that follow a hit of the same drum within 25 ms. They must be sorted by time. */
+export function withoutRepeats<T extends { time: number; drum: DrumKind }>(hits: readonly T[]): T[] {
+  const last = new Map<DrumKind, number>();
+  return hits.filter(({ time, drum }) => {
+    if (time - (last.get(drum) ?? -Infinity) < SAME_STROKE) return false;
+    last.set(drum, time);
+    return true;
+  });
+}
+
+/** The hits that ADT_STR finds in a mono drum stem at 44.1 kHz, sorted by time. */
+export async function drumsByAdtStr(x: Float32Array): Promise<DrumHit[]> {
+  const loud = loudHitLevel(x);
+  if (loud === 0) return [];
+  const bands = stemLevels(x, loud);
+  return withoutRepeats(await adtStrHits(x, DRUMS_SAMPLE_RATE)).map(({ time, drum }) => ({ time, drum, velocity: strokeVelocity(bands, drum, Math.round((time * DRUMS_SAMPLE_RATE) / HOP)) }));
+}
+
+/** The toms of the second list and everything else of the first, sorted by time. */
+export const withTomsOf = (hits: readonly DrumHit[], toms: readonly DrumHit[]): DrumHit[] =>
+  [...hits.filter((h) => h.drum !== 'tom'), ...toms.filter((h) => h.drum === 'tom')].sort((a, b) => a.time - b.time);
+
 /** The hits of a mono drum stem at 44.1 kHz, sorted by time. */
-export const transcribeDrums = async (x: Float32Array, method: DrumMethod = 'adtof'): Promise<DrumHit[]> => (method === 'adtof' ? drumsByAdtof(x) : drumsByBands(x));
+export async function transcribeDrums(x: Float32Array, method: DrumMethod = 'adtof'): Promise<DrumHit[]> {
+  switch (method) {
+    case 'adtof':
+      return drumsByAdtof(x);
+    case 'adt-str':
+      return drumsByAdtStr(x);
+    case 'combined': {
+      // ADT_STR first: without its files this fails before any work is done.
+      const toms = await drumsByAdtStr(x);
+      return withTomsOf(await drumsByAdtof(x), toms);
+    }
+    case 'bands':
+      return drumsByBands(x);
+  }
+}
 
 /** The hits that the rules find in a mono drum stem at 44.1 kHz, sorted by time. */
 export function drumsByBands(x: Float32Array): DrumHit[] {
