@@ -1,8 +1,9 @@
 // src/sheet/harmony.ts
 // Chords and key from the piano and bass notes. No model: the notes of each beat are added up by pitch class, and the chords are the
 // chain that explains them best, with a cost for every change. What was measured and where it goes wrong: docs/sheet.md.
+// Chords that a model heard in the audio only need to be put on the beats: placeChords.
 // No Node or Bun imports.
-import type { PedalSpan, TranscribedNote } from '../transcribe/types.ts';
+import type { HeardChord, PedalSpan, TranscribedNote } from '../transcribe/types.ts';
 
 type Pitched = Pick<TranscribedNote, 'start' | 'end' | 'pitch' | 'velocity'>;
 
@@ -210,6 +211,33 @@ export function findChords(grid: BeatEdges, piano: readonly Pitched[], pedals: r
     from = to;
   }
   return spans;
+}
+
+/** `confidence` of a heard chord below which it is unsure: the model finds its root and triad less likely than all others together. */
+const SURE_HEARD = 0.5;
+
+/** The heard chords on the beats: each beat gets the chord that sounds for most of it, or none. */
+export function placeChords(edges: readonly number[], heard: readonly HeardChord[]): Array<Chord & { from: number; to: number; sure: boolean }> {
+  const chords = [...heard].sort((a, b) => a.start - b.start);
+  const out: Array<Chord & { from: number; to: number; sure: boolean }> = [];
+  let last: HeardChord | null = null;
+  let first = 0;
+  for (let k = 0; k + 1 < edges.length; k++) {
+    const [a, b] = [edges[k]!, edges[k + 1]!];
+    while (first < chords.length && chords[first]!.end <= a) first++;
+    // What is left of the beat has no chord.
+    let [best, most, rest] = [null as HeardChord | null, 0, b - a];
+    for (let i = first; i < chords.length && chords[i]!.start < b; i++) {
+      const time = Math.min(b, chords[i]!.end) - Math.max(a, chords[i]!.start);
+      rest -= time;
+      if (time > most) [best, most] = [chords[i]!, time];
+    }
+    if (rest > most) best = null;
+    if (best && best === last) out.at(-1)!.to = k + 1;
+    else if (best) out.push({ from: k, to: k + 1, root: best.root, quality: best.quality, bass: best.bass, sure: best.confidence >= SURE_HEARD });
+    last = best;
+  }
+  return out;
 }
 
 export interface Key {

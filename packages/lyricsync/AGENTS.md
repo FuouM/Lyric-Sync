@@ -23,8 +23,8 @@ lyricsync review  <ws> [--top 5]
 lyricsync anchor  <ws> --line N [--start S] [--end S] | --boundary N:J=S ... | --import F --level line|word|syllable|flagged [--lines a,b] [--skip-lines a,b] | --clear [--line N] | --list
 lyricsync status  <ws>
 lyricsync run     <ws> <init options> [--anchors-from F --level L] [--out lyrics.json]   # init + prepare + solve
-lyricsync transcribe <song> [--only vocal,piano,bass,drums] [--drum-method adtof|bands]   # notes of the stems as JSON and MIDI (docs/transcribe.md); not needed for timing. bands: drums without the non-commercial model
-lyricsync sheet     <song> [--bars 33-48] [--no-fold] [--out F]   # the song as text, a line per bar; run it WITHOUT --json to read it
+lyricsync transcribe <song> [--only vocal,piano,bass,drums,chords] [--drum-method adtof|bands]   # notes of the stems as JSON and MIDI (docs/transcribe.md); not needed for timing. bands: drums without the non-commercial model. chords: heard in the whole mix, only when named
+lyricsync sheet     <song> [--bars 33-48] [--no-fold] [--no-heard-chords] [--out F]   # the song as text, a line per bar; run it WITHOUT --json to read it
 ```
 
 | Command | `--json` result |
@@ -50,7 +50,7 @@ Errors: exit code `1` (or `2` for usage mistakes), a message on stderr, and with
 
 ## Reading a song you cannot hear
 
-`lyricsync sheet <song>` prints chords, vocal notes with their syllables, piano, bass, drums and loudness per bar, and explains its own notation at the top. It needs `transcribe` for the notes. The bar numbers are those of pve (`bar 33`). A `?` is an unsure pitch, chord or key, and everything else was still read by a program: say so when you build on it. Accuracy and usual mistakes: [docs/sheet.md](docs/sheet.md).
+`lyricsync sheet <song>` prints chords, vocal notes with their syllables, piano, bass, drums and loudness per bar, and explains its own notation at the top. It needs `transcribe` for the notes. The chords are worked out from the piano and bass notes, or heard in the mix after `transcribe <song> --only chords`: the output says which. The bar numbers are those of pve (`bar 33`). A `?` is an unsure pitch, chord or key, and everything else was still read by a program: say so when you build on it. Accuracy and usual mistakes: [docs/sheet.md](docs/sheet.md).
 
 ## Rules
 

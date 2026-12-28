@@ -103,7 +103,7 @@ Each reader checks the file. A missing file gives an error with the full path of
 lyricsync transcribe <song>       # writes generated/transcription.json and .mid: a pitch per sung syllable, piano, bass and drums
 ```
 
-See [docs/transcribe.md](docs/transcribe.md) for loose files, the models, what was measured and the limits.
+`--only chords` adds the chords of the whole mix, guitars and synths included. See [docs/transcribe.md](docs/transcribe.md) for loose files, the models, what was measured and the limits.
 
 ### The song as text
 
@@ -111,7 +111,7 @@ See [docs/transcribe.md](docs/transcribe.md) for loose files, the models, what w
 lyricsync sheet <song>            # prints a line per bar: chords, vocal notes and lyric, piano, bass, drums, loudness
 ```
 
-For a reader that cannot hear the song, such as an AI agent. The chords and the key are worked out from the transcribed notes. See [docs/sheet.md](docs/sheet.md).
+For a reader that cannot hear the song, such as an AI agent. The chords and the key are worked out from the transcribed notes, or the chords are those heard in the mix (`transcribe <song> --only chords`). See [docs/sheet.md](docs/sheet.md).
 
 ### UTAU songs (UST)
 
