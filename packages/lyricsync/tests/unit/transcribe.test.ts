@@ -295,4 +295,10 @@ describe('transcribeSong', () => {
     expect(transcribeSong(dir, { only: ['piano', 'bass'] })).rejects.toThrow('names no stem for piano, bass');
     expect(transcribeSong(dir)).rejects.toThrow('Stem not found');
   });
+
+  test('reads the mix for chords, and only when asked to', async () => {
+    // The mix of prompt.yaml is not there: looked for with --only chords, not otherwise.
+    expect(transcribeSong(dir, { only: ['chords'] })).rejects.toThrow('mix.wav');
+    expect((await transcribeSong(dir, { only: ['drums'], drumMethod: 'bands' })).doc.parts.chords).toBeUndefined();
+  });
 });

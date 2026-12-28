@@ -98,6 +98,13 @@
       "optional": true
     },
     {
+      "path": "packages/lyricsync/models/lv-chordia/chords.onnx",
+      "asset": "lyricsync.lv-chordia.chords.onnx",
+      "sha256": "91086e7087a972638c92bcf6b654a1ab8fca50483083d41d650e3ca22533a5ce",
+      "size": 9442423,
+      "optional": true
+    },
+    {
       "path": "packages/lyricsync/models/mecari/mecari_wasm_wrapper.cjs",
       "asset": "lyricsync.mecari.mecari_wasm_wrapper.cjs",
       "sha256": "fbe89a8e06d1f5d9e489d2cc743d406f877d68fb1ed5dcecf58fca666ed03bc9",

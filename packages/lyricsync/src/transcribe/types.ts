@@ -42,8 +42,24 @@ export interface DrumHit {
   velocity: number;
 }
 
-export type PartName = 'vocal' | 'piano' | 'bass' | 'drums';
-export const PART_NAMES: readonly PartName[] = ['vocal', 'piano', 'bass', 'drums'];
+/** A chord heard in the audio (chords.ts). */
+export interface HeardChord {
+  start: number;
+  end: number;
+  /** Pitch class of the root, 0 = C. */
+  root: number;
+  /** '' = major, 'm', '7', 'maj7', ... */
+  quality: string;
+  /** Pitch class of the bass note when it is not the root. */
+  bass: number | null;
+  /** 0..1: how likely the model finds this root with this triad, on average over the chord. */
+  confidence: number;
+}
+
+export type PartName = 'vocal' | 'piano' | 'bass' | 'drums' | 'chords';
+export const PART_NAMES: readonly PartName[] = ['vocal', 'piano', 'bass', 'drums', 'chords'];
+/** The parts that `transcribe` reads when none is named. The chords come from the whole mix, and only when asked for. */
+export const DEFAULT_PARTS: readonly PartName[] = ['vocal', 'piano', 'bass', 'drums'];
 
 interface PartInfo {
   /** File names (no folders) the part was read from. */
@@ -65,11 +81,14 @@ export interface BassPart extends PartInfo {
 export interface DrumsPart extends PartInfo {
   hits: DrumHit[];
 }
+export interface ChordsPart extends PartInfo {
+  chords: HeardChord[];
+}
 
 /** generated/transcription.json. A part that was not transcribed is absent. */
 export interface Transcription {
   v: 1;
-  parts: { vocal?: VocalPart; piano?: PianoPart; bass?: BassPart; drums?: DrumsPart };
+  parts: { vocal?: VocalPart; piano?: PianoPart; bass?: BassPart; drums?: DrumsPart; chords?: ChordsPart };
 }
 
 /** Checks transcription.json content and returns it typed. */
@@ -80,11 +99,13 @@ export function parseTranscription(raw: unknown): Transcription {
   const span = (n: unknown): n is Record<string, unknown> => isRecord(n) && isNumber(n.start) && isNumber(n.end) && n.end >= n.start;
   const note = (n: unknown): boolean => span(n) && Number.isInteger(n.pitch) && (n.pitch as number) >= 0 && (n.pitch as number) <= 127 && unit(n.velocity);
   const hit = (h: unknown): boolean => isRecord(h) && isNumber(h.time) && (DRUM_KINDS as readonly unknown[]).includes(h.drum) && unit(h.velocity);
+  const pitchClass = (v: unknown): boolean => Number.isInteger(v) && (v as number) >= 0 && (v as number) < 12;
+  const chord = (c: unknown): boolean => span(c) && pitchClass(c.root) && typeof c.quality === 'string' && (c.bass === null || pitchClass(c.bass)) && unit(c.confidence);
   for (const [name, part] of Object.entries(raw.parts)) {
     if (!(PART_NAMES as readonly string[]).includes(name)) throw new Error(`${where}: unknown part "${name}".`);
     if (!isRecord(part) || !Array.isArray(part.source) || typeof part.method !== 'string') throw new Error(`${where}: parts.${name} needs source and method.`);
-    const list = name === 'drums' ? part.hits : part.notes;
-    if (!Array.isArray(list) || !list.every(name === 'drums' ? hit : note)) throw new Error(`${where}: parts.${name} has an invalid ${name === 'drums' ? 'hit' : 'note'} list.`);
+    const [list, item, what] = name === 'drums' ? [part.hits, hit, 'hit'] : name === 'chords' ? [part.chords, chord, 'chord'] : [part.notes, note, 'note'];
+    if (!Array.isArray(list) || !list.every(item)) throw new Error(`${where}: parts.${name} has an invalid ${what} list.`);
     if (name === 'vocal' && !list.every((n: Record<string, unknown>) => unit(n.confidence))) throw new Error(`${where}: every vocal note needs a confidence in 0..1.`);
     if (name === 'piano' && !(Array.isArray(part.pedals) && part.pedals.every((p: unknown) => span(p) && (p.pedal === 'sustain' || p.pedal === 'soft')))) throw new Error(`${where}: parts.piano has an invalid pedal list.`);
   }

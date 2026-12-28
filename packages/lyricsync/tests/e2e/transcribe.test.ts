@@ -7,6 +7,7 @@ import * as path from 'node:path';
 import { gpuExecutionProvider } from 'beatsync';
 import { packageRoot } from '../../src/paths.ts';
 import { transcribeBass } from '../../src/transcribe/bass.ts';
+import { hearChords } from '../../src/transcribe/chords.ts';
 import { transcribeDrums } from '../../src/transcribe/drums.ts';
 import { transcribePiano } from '../../src/transcribe/piano.ts';
 
@@ -72,3 +73,23 @@ describe.each(DEVICES)('note models on the %s', (device) => {
     check(notes, keys);
   }, 120_000);
 });
+
+test.skipIf(!has('lv-chordia', 'chords.onnx'))('chords: four of them, in tune and 40 cents sharp, and silence', async () => {
+  const wanted = [[0, ''], [9, 'm'], [5, ''], [7, '7']] as const;
+  const keys = [[36, 60, 64, 67], [45, 60, 64, 69], [41, 60, 65, 69], [43, 59, 62, 65, 67]];
+  for (const cents of [0, 40]) {
+    const x = new Float32Array(9 * 22050);
+    keys.forEach((chord, n) =>
+      chord.forEach((key) => {
+        const hz = 440 * 2 ** ((key - 69 + cents / 100) / 12);
+        for (let i = 0; i < 2 * 22050; i++) {
+          const t = i / 22050;
+          for (let h = 1; h <= 8 && hz * h < 11000; h++) x[Math.round((0.5 + 2 * n) * 22050) + i]! += (0.1 / h) * Math.min(1, t * 200, (2 - t) * 50) * Math.exp(-t) * Math.sin(2 * Math.PI * hz * h * t);
+        }
+      }),
+    );
+    const got = await hearChords(x);
+    wanted.forEach(([root, quality], n) => expect(got.find((c) => c.start < 1.5 + 2 * n && c.end > 1.5 + 2 * n)).toMatchObject({ root, quality }));
+  }
+  expect(await hearChords(new Float32Array(22050))).toEqual([]);
+}, 60_000);

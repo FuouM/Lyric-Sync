@@ -10,12 +10,17 @@ export type { Bar } from './bars.ts';
 export type { Key } from './harmony.ts';
 export { formatSheet, type SheetTextOptions } from './text.ts';
 
-/** The sheet of the song folder `dir`. Needs generated/timing.ai.json; every other file is used when it is there. */
-export function songSheet(dir: string): SongSheet {
+/**
+ * The sheet of the song folder `dir`. Needs generated/timing.ai.json; every other file is used when it is there. `heardChords: false` works
+ * the chords out from the notes, also when `transcribe` heard them in the mix.
+ */
+export function songSheet(dir: string, options: { heardChords?: boolean } = {}): SongSheet {
+  const transcription = readTranscription(dir);
+  if (options.heardChords === false) delete transcription?.parts.chords;
   return buildSheet({
     title: path.basename(path.resolve(dir)),
     timing: readTimingAi(dir),
-    transcription: readTranscription(dir),
+    transcription,
     lyrics: readLeadLyrics(dir),
     features: fs.existsSync(songFolderPaths(dir).featuresFile) ? readFeatures(dir) : null,
   });

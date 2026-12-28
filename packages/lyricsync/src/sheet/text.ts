@@ -105,6 +105,7 @@ const LEGEND: Record<Column, string> = {
   drums: 'drums: a group per beat, four places in each (three in a bar of triplets). K kick, S snare, g ghost note, T tom, h hat, C crash or ride, [KC] together, . nothing.',
 };
 
+const HEARD_CHORDS = 'chords: heard in the whole mix by a program, not worked out from the notes here. C/E = C over an E bass. A ? marks a chord that the program finds unlikely itself.';
 const TIMED_LYRIC = 'lyric: "2.5 la" = the syllable starts at beat 2.5. "-la" goes on with the word before it, "/la" starts a lyric line.';
 
 export interface SheetTextOptions {
@@ -153,7 +154,7 @@ export function formatSheet(sheet: SongSheet, options: SheetTextOptions = {}): s
     '',
     `Columns: ${['bar', 'start in seconds', ...(hasLoud ? ['loud'] : []), ...columns].join(' | ')}`,
     ...(hasLoud ? ['- loud: 0 to 9, the level of the whole mix next to the loudest bar. One digit per bar where a line stands for several.'] : []),
-    ...columns.map((c) => `- ${c === 'lyric' && !sheet.lyricPaired ? TIMED_LYRIC : LEGEND[c]}`),
+    ...columns.map((c) => `- ${c === 'lyric' && !sheet.lyricPaired ? TIMED_LYRIC : c === 'chords' && sheet.chordsFrom === 'mix' ? HEARD_CHORDS : LEGEND[c]}`),
     `- Beats count from 1. Notes are moved to the nearest quarter of a beat (a third in a bar of triplets).${fold ? ' "=12" is the same as in bar 12, "same as 9-16" repeats those bars in order.' : ''}`,
   ];
 

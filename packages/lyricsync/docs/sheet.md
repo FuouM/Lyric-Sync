@@ -3,7 +3,7 @@
 `sheet` prints a song as text, a line per bar: chords, vocal notes and lyric, piano, bass, drums and loudness. It is for a reader that cannot hear the song, such as an AI agent that plans a video or edits the lyrics. It runs no model and no audio. It reads what the other commands wrote.
 
 ```bash
-lyricsync sheet <song> [--bars 33-48] [--no-fold] [--out <file>] [--json]
+lyricsync sheet <song> [--bars 33-48] [--no-fold] [--no-heard-chords] [--out <file>] [--json]
 ```
 
 | File of the song folder | What the sheet takes from it | Without it |
@@ -13,7 +13,7 @@ lyricsync sheet <song> [--bars 33-48] [--no-fold] [--out <file>] [--json]
 | `user_input/lyrics.calibrated.json`, or `generated/lyrics.json` (the last solve) | the syllables and the sections | no lyric and no sections |
 | `generated/features.json` | the loudness | no loudness |
 
-Nothing is written unless you pass `--out`, so a sheet is never older than its files. `--bars` prints some bars only. `--no-fold` prints repeated bars in full. `--json` prints the bars as data (`SongSheet` in `src/sheet/sheet.ts`), not folded.
+Nothing is written unless you pass `--out`, so a sheet is never older than its files. `--bars` prints some bars only. `--no-fold` prints repeated bars in full. `--no-heard-chords` works the chords out from the notes, also when there are [heard ones](#chords-heard-in-the-mix). `--json` prints the bars as data (`SongSheet` in `src/sheet/sheet.ts`), not folded.
 
 ## Example
 
@@ -43,9 +43,19 @@ Columns: bar | start in seconds | loud | chords | vocal | lyric | piano | bass |
 - **Chord names:** `C5` is an open fifth (C and G, no third), not the note C5. `C/E` is C over an E bass.
 - **`!`** lines say what is missing, or which files do not agree.
 
-## Chords and key
+## Chords heard in the mix
 
-For each beat the piano and bass notes are added up by pitch class: louder notes count more, a note fades after its start, and a note that only the sustain pedal holds counts half. Each of 132 chords (12 roots; major, minor, 7, maj7, m7, sus4, sus2, dim, m7b5, aug and open fifth) gets a score per beat: notes in the chord add to it, notes outside it and missing chord tones take away, and the lowest note counts extra when it is the root. The chords are the best chain, where a change costs least on a downbeat and most on beats 2 and 4. The constants were set by hand. A search over them, one at a time, on 91 other songs of the set below found nothing better by more than 0.3 points.
+After `lyricsync transcribe <song> --only chords` ([transcribe.md](transcribe.md#chords-of-the-mix)) the chords column has the chords that lv-chordia heard in the whole mix, with its guitars and synths, and not those worked out from the notes. A song without a piano stem has chords too. The start of the output says which of the two it shows. The key still comes from the notes.
+
+- Each beat gets the chord that sounds for most of it. The exact times are in `generated/transcription.json`.
+- **`?`** marks a chord whose root and triad the model finds less likely than all others together.
+- Extensions are named up to the 13th (`m9`, `7sus4`, `13`). There is no open fifth: a power chord comes out as another chord.
+
+To compare them with those of the notes, print the sheet with and without `--no-heard-chords`.
+
+## Chords from the notes, and the key
+
+Without heard chords they come from the notes. For each beat the piano and bass notes are added up by pitch class: louder notes count more, a note fades after its start, and a note that only the sustain pedal holds counts half. Each of 132 chords (12 roots; major, minor, 7, maj7, m7, sus4, sus2, dim, m7b5, aug and open fifth) gets a score per beat: notes in the chord add to it, notes outside it and missing chord tones take away, and the lowest note counts extra when it is the root. The chords are the best chain, where a change costs least on a downbeat and most on beats 2 and 4. The constants were set by hand. A search over them, one at a time, on 91 other songs of the set below found nothing better by more than 0.3 points.
 
 The key is the one whose usual use of the 12 notes (Albrecht and Shanahan, 2013) is most like the time each note sounds in the vocal, piano and bass. A section says `here more like ...` when another key fits its notes far better.
 
@@ -67,7 +77,7 @@ These are clean notes from a MIDI file. **It has not been measured on notes that
 ### Where to expect mistakes
 
 - **Relative keys:** a song that moves between C major and A minor has the same notes in both.
-- **Chords of a guitar or a synth** are not in the piano and bass stems. Where neither plays, there is no chord; where only the bass plays, the chord is a guess and gets a `?`.
+- **Chords of a guitar or a synth** are not in the piano and bass stems, only in the [chords heard in the mix](#chords-heard-in-the-mix). Without those: where neither plays, there is no chord; where only the bass plays, the chord is a guess and gets a `?`.
 - **Sevenths, sus and slash chords:** a passing note can look like a seventh, and a melody played on the piano counts like the chord under it.
 - **Fast changes:** a chord of less than a beat is not found, and a change on beat 2 or 4 needs clear notes.
 - **A distorted or very busy piano stem**, and stems split from a mix, give wrong notes, and those give wrong chords.

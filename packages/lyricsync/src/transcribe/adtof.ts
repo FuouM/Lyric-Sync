@@ -3,8 +3,8 @@
 // every 10 ms. A port of the spectrogram and the peak picking of its PyTorch version (https://github.com/xavriley/ADTOF-pytorch);
 // scripts/transcribe/export_adtof.py exports the network. drums.ts turns the hits into the part.
 import * as ort from 'onnxruntime-node';
-import { fft1024 } from 'beatsync';
 import { modelFile } from '../paths.ts';
+import { LEVELS_SIZE as SIZE, spectrumLevels } from './fft.ts';
 
 export const ADTOF_SAMPLE_RATE = 44100;
 /** The drums of the network, in the order of its outputs. It does not tell a crash from a ride: both are `cymbal`. */
@@ -15,7 +15,6 @@ export interface AdtofHit {
   drum: AdtofDrum;
 }
 
-const SIZE = 2048;
 const HALF = SIZE / 2;
 const HOP = 441;
 const FPS = ADTOF_SAMPLE_RATE / HOP;
@@ -44,24 +43,9 @@ export function adtofSpectrogram(x: Float32Array): Float32Array {
   const frames = 1 + Math.floor(x.length / HOP);
   const out = new Float32Array(frames * ADTOF_BANDS);
   const window = Float32Array.from({ length: SIZE }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (SIZE - 1)));
-  const [cos, sin] = [Math.cos, Math.sin].map((f) => Float64Array.from({ length: HALF }, (_, k) => f((2 * Math.PI * k) / SIZE))) as [Float64Array, Float64Array];
-  const re = new Float32Array(HALF);
-  const im = new Float32Array(HALF);
   const level = new Float32Array(HALF);
   for (let i = 0; i < frames; i++) {
-    // The FFT of 2048 real samples from one of 1024 complex ones: the even samples are its real part, the odd ones its imaginary part.
-    const at = i * HOP - HALF;
-    for (let k = 0; k < HALF; k++) {
-      re[k] = (x[at + 2 * k] ?? 0) * window[2 * k]!;
-      im[k] = (x[at + 2 * k + 1] ?? 0) * window[2 * k + 1]!;
-    }
-    fft1024(re, im);
-    for (let k = 0; k < HALF; k++) {
-      const m = (HALF - k) % HALF;
-      const [evenRe, evenIm] = [(re[k]! + re[m]!) / 2, (im[k]! - im[m]!) / 2];
-      const [oddRe, oddIm] = [(im[k]! + im[m]!) / 2, (re[m]! - re[k]!) / 2];
-      level[k] = Math.hypot(evenRe + oddRe * cos[k]! + oddIm * sin[k]!, evenIm + oddIm * cos[k]! - oddRe * sin[k]!);
-    }
+    spectrumLevels(x, i * HOP - HALF, window, level);
     FILTERS.forEach(([first, weights], b) => {
       let sum = 0;
       for (let k = 0; k < weights.length; k++) sum += weights[k]! * level[first + k]!;

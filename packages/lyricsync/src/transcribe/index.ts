@@ -1,6 +1,6 @@
 // src/transcribe/index.ts
 // `lyricsync transcribe`: the notes of a song's stems. Vocal: RMVPE, one note per syllable of the lyrics. Piano: Transkun. Bass: tsumugi.
-// Drums: ADTOF, or rules on the spectrum. See docs/transcribe.md.
+// Drums: ADTOF, or rules on the spectrum. When asked for, the chords of the whole mix: lv-chordia. See docs/transcribe.md.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { InferenceDevice } from 'beatsync';
@@ -9,13 +9,15 @@ import { writeMidi, type MidiOutGrid, type MidiOutTrack } from '../formats/midi-
 import { readLeadLyrics, readSongPrompt, readTimingAi, readTranscription, songFolderPaths } from '../song-folder.ts';
 import { loadStereo, monoOf } from './audio.ts';
 import { BASS_SAMPLE_RATE, transcribeBass } from './bass.ts';
+import { chordKeys, CHORDS_SAMPLE_RATE, hearChords } from './chords.ts';
 import { DRUMS_SAMPLE_RATE, transcribeDrums } from './drums.ts';
 import { PIANO_SAMPLE_RATE, transcribePiano } from './piano.ts';
-import { PART_NAMES, round3, roundTime, type DrumKind, type DrumMethod, type PartName, type TranscribedNote, type Transcription } from './types.ts';
+import { DEFAULT_PARTS, PART_NAMES, round3, roundTime, type DrumKind, type DrumMethod, type PartName, type TranscribedNote, type Transcription } from './types.ts';
 import { transcribeVocal } from './vocal.ts';
 
 export { loadStereo, type StereoAudio } from './audio.ts';
 export { transcribeBass } from './bass.ts';
+export { hearChords } from './chords.ts';
 export { transcribeDrums } from './drums.ts';
 export { transcribePiano } from './piano.ts';
 export { DRUM_KINDS, DRUM_METHODS, parseTranscription, PART_NAMES, type DrumMethod, type PartName } from './types.ts';
@@ -61,6 +63,9 @@ export async function transcribe(files: PartFiles, options: TranscribeOptions = 
       parts.piano = { source, method: 'transkun 2.0', notes: rounded(notes), pedals: pedals.map((p) => ({ ...p, start: roundTime(p.start), end: roundTime(p.end) })) };
     } else if (name === 'bass') {
       parts.bass = { source, method: 'tsumugi bass_v2', notes: rounded(await transcribeBass(loadStereo(list, BASS_SAMPLE_RATE), device, progress)) };
+    } else if (name === 'chords') {
+      const chords = await hearChords(monoOf(loadStereo(list, CHORDS_SAMPLE_RATE)));
+      parts.chords = { source, method: 'lv-chordia', chords: chords.map((c) => ({ ...c, start: roundTime(c.start), end: roundTime(c.end), confidence: round3(c.confidence) })) };
     } else {
       const hits = await transcribeDrums(monoOf(loadStereo(list, DRUMS_SAMPLE_RATE)), drumMethod);
       parts.drums = { source, method: drumMethod === 'adtof' ? 'adtof' : 'band levels', hits: hits.map((h) => ({ ...h, time: roundTime(h.time), velocity: round3(h.velocity) })) };
@@ -75,7 +80,7 @@ const DRUM_SECONDS = 0.05;
 
 /** The transcription as a MIDI file: a track per part, on the beats of `grid` (120 BPM without one). */
 export function transcriptionMidi(doc: Transcription, grid: MidiOutGrid | null = null): Uint8Array {
-  const { vocal, piano, bass, drums } = doc.parts;
+  const { vocal, piano, bass, drums, chords } = doc.parts;
   const tracks: MidiOutTrack[] = [];
   if (vocal) tracks.push({ name: 'Vocal', channel: 0, program: 53, notes: vocal.notes.map((n) => ({ ...n, ...(n.text === undefined ? {} : { lyric: n.text }) })) });
   if (piano) {
@@ -87,6 +92,7 @@ export function transcriptionMidi(doc: Transcription, grid: MidiOutGrid | null =
   }
   if (bass) tracks.push({ name: 'Bass', channel: 2, program: 33, notes: bass.notes });
   if (drums) tracks.push({ name: 'Drums', channel: 9, notes: drums.hits.map((h) => ({ start: h.time, end: h.time + DRUM_SECONDS, pitch: DRUM_KEYS[h.drum], velocity: h.velocity })) });
+  if (chords) tracks.push({ name: 'Chords', channel: 15, program: 4, notes: chords.chords.flatMap((c) => chordKeys(c).map((pitch) => ({ start: c.start, end: c.end, pitch, velocity: 0.6 }))) });
   return writeMidi(tracks, grid);
 }
 
@@ -117,13 +123,14 @@ export interface SongTranscription {
 /**
  * Transcribes the stems of a song folder (files.stems of user_input/prompt.yaml: vocal, piano, bass, drums) into
  * generated/transcription.json and .mid. `only` limits it to some parts; the parts already in the file stay. The vocal is the lead's
- * (main_vocal), with the syllables of the lead's calibrated lyrics, or of the last solve (generated/lyrics.json).
+ * (main_vocal), with the syllables of the lead's calibrated lyrics, or of the last solve (generated/lyrics.json). `chords` reads the mix
+ * (files.song), only when `only` names it.
  */
 export async function transcribeSong(dir: string, options: Omit<TranscribeOptions, 'lyrics'> & { only?: readonly PartName[] } = {}): Promise<SongTranscription> {
   const paths = songFolderPaths(dir);
-  const { stems } = readSongPrompt(dir);
-  const wanted = options.only ?? PART_NAMES;
-  const all: Record<PartName, string[]> = { vocal: stems.mainVocal ? [stems.mainVocal] : [], piano: stems.piano, bass: stems.bass, drums: stems.drums };
+  const { stems, mixPath } = readSongPrompt(dir);
+  const wanted = options.only ?? DEFAULT_PARTS;
+  const all: Record<PartName, string[]> = { vocal: stems.mainVocal ? [stems.mainVocal] : [], piano: stems.piano, bass: stems.bass, drums: stems.drums, chords: [mixPath] };
   const missing = wanted.filter((p) => all[p].length === 0);
   const done = PART_NAMES.filter((p) => wanted.includes(p) && all[p].length > 0);
   if (done.length === 0) throw new Error(`${paths.promptFile} names no stem for ${wanted.join(', ')} (files.stems).`);
