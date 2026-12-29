@@ -33,16 +33,22 @@
       "size": 5756601
     },
     {
-      "path": "packages/lyricsync/models/hubert-base/model.onnx",
-      "asset": "lyricsync.hubert-base.model.onnx",
-      "sha256": "86421be7ad422349bc2645d886893a52f73885d2daf6403ac00091daa0477553",
-      "size": 208323554
+      "path": "packages/lyricsync/models/hubert-base/encoder.onnx",
+      "asset": "lyricsync.hubert-base.encoder.onnx",
+      "sha256": "eb1f837ff7f5337e1384ded7bf7e15837d9e18a2441db946aa6ea272f84d0fbc",
+      "size": 189356968
     },
     {
-      "path": "packages/lyricsync/models/hubert-combined/model.onnx",
-      "asset": "lyricsync.hubert-combined.model.onnx",
-      "sha256": "ca9713fbee41bb2140b546ad73ae7d8eed3b85168b53eda0dce09eb15f7b049c",
-      "size": 203268218
+      "path": "packages/lyricsync/models/hubert-base/heads.onnx",
+      "asset": "lyricsync.hubert-base.heads.onnx",
+      "sha256": "b3e3ac1691c7e95396c3ae29f6a6e14bf1a1e556338c9b38ea6bd47efe2d62fe",
+      "size": 18826661
+    },
+    {
+      "path": "packages/lyricsync/models/hubert-combined/heads.onnx",
+      "asset": "lyricsync.hubert-combined.heads.onnx",
+      "sha256": "1f744514e5df6e07c40173d2d63b3dd81dd68302ad5b8ead25ca2e1a69e09deb",
+      "size": 13808885
     },
     {
       "path": "packages/lyricsync/models/rmvpe/rmvpe.encoder.onnx",

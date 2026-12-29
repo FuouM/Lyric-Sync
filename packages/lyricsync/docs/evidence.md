@@ -9,15 +9,17 @@ The two devices give the same evidence up to float rounding (f0 within 0.0001 Hz
 | Evidence | Model / method | Used for |
 |---|---|---|
 | beats | the `beatsync` package (Beat This!, ~79 MB) on the full mix, or your own beat file | the 16th-note grid that boundaries snap toward |
-| phone posteriors | HuBERT forced aligner, **base** model (`models/hubert-base`, ~208 MB) | per-frame phone probabilities; nucleus/edge phone features |
+| phone posteriors | HuBERT forced aligner, **base** model (`models/hubert-base`: the shared encoder, ~189 MB, and its heads, ~19 MB) | per-frame phone probabilities; nucleus/edge phone features |
 | boundary edge peaks + breath pauses | same base model | candidate boundary times; line-edge and breath cues |
-| edge peaks (second opinion) | HuBERT forced aligner, **combined** model (`models/hubert-combined`, ~203 MB) | a second, independently trained set of boundary candidates |
+| edge peaks (second opinion) | HuBERT forced aligner, **combined** model (its heads in `models/hubert-combined`, ~14 MB, on the same encoder) | a second, independently trained set of boundary candidates |
 | full-song forced alignment | base (and, for English, combined) | the starting point for lines that are not anchored (the base alignment; the combined alignment when the base one collapsed on the line, see below); DP features |
 | per-line forced alignment | base (and, for English, combined), run on the audio cut to an anchored line | the starting point and features for anchored lines (computed on demand, cached; same collapse rule) |
 | f0 contour + notes | RMVPE (`models/rmvpe`, ~181 MB in two parts), despiked and segmented | pitch-change boundaries, voicing |
 | onset notes | Swift-F0 (`models/swift-f0`, ~0.1 MB) | note onsets |
 | sustained notes | HarmoF0 (`models/harmof0`, ~5.5 MB), smoothed | sustained-note segmentation |
 | boundary frames + queries | the syllable-boundary model (`models/boundary`, ~117 MB; mHuBERT-147 backbone; head trained on GTSinger, fine-tuned on the Namine Ritsu database), see [guided.md](guided.md) | the guided solver's score for every boundary candidate |
+
+The two HuBERT models have the same encoder, weight for weight, so it ships once and runs once per song (`scripts/split_hubert.py` makes the encoder and the two sets of heads from the original files and checks that the logits are identical).
 
 Dictionaries (`ds_cmudict-07b.txt` for English, `japanese_dict_full.txt` for romaji Japanese) sit next to the HuBERT models and give each word its phones. A word that is not in the dictionary is an error (give it explicit `phones` in a JSON lyrics file); words are never skipped, because skipping one would shift every later word of the alignment.
 
@@ -38,14 +40,14 @@ int8 HuBERT weights would save another 160 MB, but the forced alignments move en
 
 ## Cost
 
-For a 194 s song on an RTX 3060 and a 6-core Ryzen 5 3600, `prepare` takes about 20 s with `--device gpu` and about 90 s with `--device cpu` (both include beat tracking on the mix). Each anchored line adds about 0.5 s the first time it is solved (cached in `sliced/`). `solve` itself is seconds.
+For a 194 s song on an RTX 3060 and a 6-core Ryzen 5 3600, `prepare` takes about 15 s with `--device gpu` and about 65 s with `--device cpu` (both include beat tracking on the mix). Each anchored line adds about 0.5 s the first time it is solved (cached in `sliced/`). `solve` itself is seconds.
 
 | Stage (194 s song) | gpu | cpu |
 |---|---|---|
 | beats (Beat This!) | 2.5 s | 7.3 s |
 | RMVPE | 2.6 s | 6.8 s |
 | Swift-F0 + HarmoF0 | 2.6 s | 24.6 s |
-| HuBERT base + combined (one pass each) | 7.5 s | 28.8 s |
+| HuBERT base + combined (one pass of the shared encoder) | 4.1 s | 12.7 s |
 | boundary model | 5.1 s | 20.4 s |
 
 ## Input audio

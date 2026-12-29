@@ -12,7 +12,7 @@ Singing-voice lyrics timing to the syllable, with a DAW-style editor to check an
 
 ```bash
 bun install            # also builds packages/beatsync/dist
-bun run fetch-models   # the ONNX models (about 920 MB) from the GitHub release in models.json
+bun run fetch-models   # the ONNX models (about 760 MB) from the GitHub release in models.json
 ```
 
 The model weights are not in git. `models.json` lists each file with its SHA-256 and the release (`repo`, `tag`) it comes from; `fetch-models` skips files that already match. With the release assets in a local folder: `bun run fetch-models --from <dir>`.
