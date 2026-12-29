@@ -66,12 +66,12 @@ let cum = 0;
 console.log('worst lines (mean err ms, share of total error):');
 for (const [l, e, n] of rows.slice(0, 12)) {
   cum += e * n;
-  console.log(`  L${String(l).padStart(2)} ${e.toFixed(0).padStart(4)}ms n=${n} cum ${(cum / totalErr * 100).toFixed(0)}%  ${song.lines[l]!.text.slice(0, 60)}`);
+  console.log(`  L${String(l).padStart(2)} ${e.toFixed(0).padStart(4)}ms n=${n} cum ${(cum / totalErr * 100).toFixed(0)}%  ${song.lines[l]!.text!.slice(0, 60)}`);
 }
 
 // repeated lines: identical text -> do the truth timings in beats agree between copies?
 const byText = new Map<string, number[]>();
-song.lines.forEach((l, i) => (byText.get(l.text) ?? byText.set(l.text, []).get(l.text)!).push(i));
+song.lines.forEach((l, i) => (byText.get(l.text!) ?? byText.set(l.text!, []).get(l.text!)!).push(i));
 const reps = [...byText].filter(([, v]) => v.length > 1);
 let nCmp = 0;
 let sumDev = 0;

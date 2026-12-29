@@ -18,7 +18,7 @@ export function transferRepeats(song: Song, out: Times, pinnedLines: Set<number>
   const done: Transfer[] = [];
   const byLine = new Map<number, Syl[]>();
   song.syls.forEach((s) => (byLine.get(s.line) ?? byLine.set(s.line, []).get(s.line)!).push(s));
-  const text = (l: number): string => song.lines[l]!.text;
+  const text = (l: number): string => song.lines[l]!.text!;
   for (const [line, syls] of byLine) {
     if (pinnedLines.has(line)) continue;
     let best: Transfer | null = null;

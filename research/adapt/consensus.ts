@@ -23,7 +23,7 @@ export function repairByTwins(song: Song, out: Times, pinnedLines: Set<number>, 
   const byLine = new Map<number, Syl[]>();
   song.syls.forEach((s) => (byLine.get(s.line) ?? byLine.set(s.line, []).get(s.line)!).push(s));
   const groups = new Map<string, number[]>();
-  for (const l of byLine.keys()) (groups.get(song.lines[l]!.text) ?? groups.set(song.lines[l]!.text, []).get(song.lines[l]!.text)!).push(l);
+  for (const l of byLine.keys()) (groups.get(song.lines[l]!.text!) ?? groups.set(song.lines[l]!.text!, []).get(song.lines[l]!.text!)!).push(l);
   let changed = 0;
   for (const lines of groups.values()) {
     if (lines.length < 2) continue;
