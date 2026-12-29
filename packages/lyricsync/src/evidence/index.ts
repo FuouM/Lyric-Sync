@@ -65,7 +65,7 @@ export async function extractEvidence(opts: ExtractOptions): Promise<SongEvidenc
   }
 
   say('Running the boundary model...');
-  const boundary = await extractBoundaryEvidence(audio, 44100, opts.definition, device);
+  const boundary = await extractBoundaryEvidence(audio, 44100, opts.definition, hubert, device);
   const { resolver: nucleusFor, silenceId } = createNucleusResolver(opts.definition.language);
   posteriors.silenceId = silenceId;
 

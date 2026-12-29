@@ -123,15 +123,14 @@ function contentStamp(file: string): string {
 let boundaryStamp: string | undefined;
 /**
  * Fingerprint of the bundled boundary model, whose output is part of the evidence: the content of queries.onnx and config.json (exported
- * together with the frame model from one checkpoint) and the sizes of the frame model's two parts. A new model makes prepared evidence stale.
+ * together with the head from one checkpoint) and the size of the head. A new model makes prepared evidence stale.
  */
 function boundaryModelStamp(): string {
   boundaryStamp ??= crypto
     .createHash('sha256')
     .update(fs.readFileSync(modelFile('boundary', 'queries.onnx')))
     .update(fs.readFileSync(modelFile('boundary', 'config.json')))
-    .update(String(fs.statSync(modelFile('boundary', 'frames.encoder.onnx')).size))
-    .update(String(fs.statSync(modelFile('boundary', 'frames.recurrent.onnx')).size))
+    .update(String(fs.statSync(modelFile('boundary', 'head.onnx')).size))
     .digest('hex');
   return boundaryStamp;
 }

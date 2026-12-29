@@ -2,7 +2,7 @@
 
 `lyricsync prepare` turns the vocal stem into everything the solver needs. All of it runs locally with ONNX Runtime, using the model files shipped inside the package (`models/`). Nothing is downloaded and nothing needs Python.
 
-**Device.** `--device gpu` (the default; `prepare({ device })` in the library) runs the models on the GPU provider of the platform's onnxruntime-node build: DirectML on Windows. Without a GPU provider, `gpu` runs on the CPU. `--device cpu` runs everything on the CPU. The GRUs of RMVPE and of the boundary model always run on the CPU: each of these models ships in two parts (`*.encoder.onnx`, `*.recurrent.onnx`, cut by `scripts/split_gru.py`), and only the encoder runs on the GPU. DirectML is slow to set up a GRU (about 2.7 ms per time step on the first run) and fails on long sequences.
+**Device.** `--device gpu` (the default; `prepare({ device })` in the library) runs the models on the GPU provider of the platform's onnxruntime-node build: DirectML on Windows. Without a GPU provider, `gpu` runs on the CPU. `--device cpu` runs everything on the CPU. The GRU of RMVPE always runs on the CPU: the model ships in two parts (`rmvpe.encoder.onnx`, `rmvpe.recurrent.onnx`, cut by `scripts/split_gru.py`), and only the encoder runs on the GPU. DirectML is slow to set up a GRU (about 2.7 ms per time step on the first run) and fails on long sequences.
 
 The two devices give the same evidence up to float rounding (f0 within 0.0001 Hz, boundary frames within 0.001). On the three annotated songs every note, edge, breath and full-song alignment, and every solved syllable time, is the same on both.
 
@@ -17,9 +17,9 @@ The two devices give the same evidence up to float rounding (f0 within 0.0001 Hz
 | f0 contour + notes | RMVPE (`models/rmvpe`, ~181 MB in two parts), despiked and segmented | pitch-change boundaries, voicing |
 | onset notes | Swift-F0 (`models/swift-f0`, ~0.1 MB) | note onsets |
 | sustained notes | HarmoF0 (`models/harmof0`, ~5.5 MB), smoothed | sustained-note segmentation |
-| boundary frames + queries | the syllable-boundary model (`models/boundary`, ~117 MB; mHuBERT-147 backbone; head trained on GTSinger, fine-tuned on the Namine Ritsu database), see [guided.md](guided.md) | the guided solver's score for every boundary candidate |
+| boundary frames + queries | the syllable-boundary model (`models/boundary`, ~6 MB: a head on the shared encoder, trained on GTSinger and the Namine Ritsu database), see [guided.md](guided.md) | the guided solver's score for every boundary candidate |
 
-The two HuBERT models have the same encoder, weight for weight, so it ships once and runs once per song (`scripts/split_hubert.py` makes the encoder and the two sets of heads from the original files and checks that the logits are identical).
+The two HuBERT models have the same encoder, weight for weight, so it ships once and runs once per song (`scripts/split_hubert.py` makes the encoder and the two sets of heads from the original files and checks that the logits are identical). The boundary model's head reads the same pass, through a third output of the encoder.
 
 Dictionaries (`ds_cmudict-07b.txt` for English, `japanese_dict_full.txt` for romaji Japanese) sit next to the HuBERT models and give each word its phones. A word that is not in the dictionary is an error (give it explicit `phones` in a JSON lyrics file); words are never skipped, because skipping one would shift every later word of the alignment.
 
@@ -40,7 +40,7 @@ int8 HuBERT weights would save another 160 MB, but the forced alignments move en
 
 ## Cost
 
-For a 194 s song on an RTX 3060 and a 6-core Ryzen 5 3600, `prepare` takes about 15 s with `--device gpu` and about 65 s with `--device cpu` (both include beat tracking on the mix). Each anchored line adds about 0.5 s the first time it is solved (cached in `sliced/`). `solve` itself is seconds.
+For a 194 s song on an RTX 3060 and a 6-core Ryzen 5 3600, `prepare` takes about 13 s with `--device gpu` and about 55 s with `--device cpu` (both include beat tracking on the mix). Each anchored line adds about 0.5 s the first time it is solved (cached in `sliced/`). `solve` itself is seconds.
 
 | Stage (194 s song) | gpu | cpu |
 |---|---|---|
@@ -48,7 +48,7 @@ For a 194 s song on an RTX 3060 and a 6-core Ryzen 5 3600, `prepare` takes about
 | RMVPE | 2.6 s | 6.8 s |
 | Swift-F0 + HarmoF0 | 2.6 s | 24.6 s |
 | HuBERT base + combined (one pass of the shared encoder) | 4.1 s | 12.7 s |
-| boundary model | 5.1 s | 20.4 s |
+| boundary model (its head; the encoder is counted above) | 1.1 s | 1.4 s |
 
 ## Input audio
 
