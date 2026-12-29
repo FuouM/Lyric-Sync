@@ -1,7 +1,8 @@
 # Splits the two HuBERT forced aligners at the encoder they share: "encoder.onnx" (waveform -> units, curves; the same nodes and weights
 # in both models, checked here) and one "<flavor>.heads.onnx" each (units, curves -> logits). The encoder then ships and runs once.
 # Ships as hubert-base/encoder.onnx, hubert-base/heads.onnx and hubert-combined/heads.onnx in models.json; after a new export, copy the
-# files there and run `bun scripts/models.ts pack <dir>`.
+# files there and run `bun scripts/models.ts pack <dir>`. The shipped encoder has a third output, "encoder/boundary", added by the export of
+# the boundary model (docs/guided.md): this script does not make it.
 # Needs Python with onnx and onnxruntime. Checks that encoder + heads give exactly the whole model's logits on the CPU.
 # usage: python scripts/split_hubert.py <base model.onnx> <combined model.onnx> <out dir>
 import hashlib

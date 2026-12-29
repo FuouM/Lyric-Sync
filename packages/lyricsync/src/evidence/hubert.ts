@@ -176,18 +176,26 @@ const SONG_OVERLAP_SEC = 2.0;
 /** What the encoder makes of a piece of audio; feeds of both flavors' heads. */
 type HubertFeatures = Record<'encoder/units_aligned' | 'encoder/curves', ort.Tensor>;
 
+/** Samples [pos, end) of a song. boundary: the encoder's layers mixed for the boundary model's head ([1, frames, 768] at 50 fps). */
+export interface SongChunk {
+  pos: number;
+  end: number;
+  features: HubertFeatures;
+  boundary: ort.Tensor;
+}
+
 /**
- * The speech encoder the base and combined aligners have in common (scripts/split_hubert.py). Give both aligners the same instance and
- * it runs once over the audio they share: it keeps the features of the last song and of the last line slice.
+ * The speech encoder that the base and combined aligners (scripts/split_hubert.py) and the boundary model's head have in common. Give all
+ * of them the same instance and it runs once over the audio they share: it keeps the features of the last song and of the last line slice.
  */
 export class HubertEncoder {
   private session: ort.InferenceSession | null = null;
   private slice: { audio: Float32Array; features: HubertFeatures } | null = null;
-  private song: { audio: Float32Array; chunks: { pos: number; end: number; features: HubertFeatures }[] } | null = null;
+  private song: { audio: Float32Array; chunks: SongChunk[] } | null = null;
 
   constructor(private readonly device: InferenceDevice = 'gpu') {}
 
-  private async run(audio: Float32Array): Promise<HubertFeatures> {
+  private async run(audio: Float32Array): Promise<Pick<SongChunk, 'features' | 'boundary'>> {
     this.session ??= await ort.InferenceSession.create(hubertEncoderFile(), {
       executionProviders: executionProviders(this.device),
       graphOptimizationLevel: 'all',
@@ -195,25 +203,26 @@ export class HubertEncoder {
     const outputs = await this.session.run({ waveform: new ort.Tensor('float32', audio, [1, audio.length]) });
     const units = outputs['encoder/units_aligned'];
     const curves = outputs['encoder/curves'];
-    if (!units || !curves) throw new Error('Missing expected features in HuBERT encoder outputs');
-    return { 'encoder/units_aligned': units, 'encoder/curves': curves };
+    const boundary = outputs['encoder/boundary'];
+    if (!units || !curves || !boundary) throw new Error('Missing expected features in HuBERT encoder outputs');
+    return { features: { 'encoder/units_aligned': units, 'encoder/curves': curves }, boundary };
   }
 
   /** Features of a short piece of audio, run in one go. */
   public async encode(audio: Float32Array): Promise<HubertFeatures> {
-    if (this.slice?.audio !== audio) this.slice = { audio, features: await this.run(audio) };
+    if (this.slice?.audio !== audio) this.slice = { audio, features: (await this.run(audio)).features };
     return this.slice.features;
   }
 
-  /** Features of a whole song, chunk by chunk ([pos, end) in samples). */
-  public async encodeSong(audio: Float32Array, sampleRate: number): Promise<{ pos: number; end: number; features: HubertFeatures }[]> {
+  /** Features of a whole song, chunk by chunk. */
+  public async encodeSong(audio: Float32Array, sampleRate: number): Promise<SongChunk[]> {
     if (this.song?.audio === audio) return this.song.chunks;
     const chunkSamples = Math.round(SONG_CHUNK_SEC * sampleRate);
     const hopSamples = Math.round((SONG_CHUNK_SEC - SONG_OVERLAP_SEC) * sampleRate);
-    const chunks: { pos: number; end: number; features: HubertFeatures }[] = [];
+    const chunks: SongChunk[] = [];
     for (let pos = 0; pos < audio.length; pos += hopSamples) {
       const end = Math.min(pos + chunkSamples, audio.length);
-      chunks.push({ pos, end, features: await this.run(audio.subarray(pos, end)) });
+      chunks.push({ pos, end, ...(await this.run(audio.subarray(pos, end))) });
     }
     this.song = { audio, chunks };
     return chunks;

@@ -2,10 +2,10 @@
 # "<stem>.recurrent.onnx" = the GRUs, everything after them, and the weight-only nodes that feed them. The GPU runs the encoder
 # (convolutions/transformer) and the CPU the recurrent part: DirectML's GRU is slow to warm up and fails on long sequences.
 # On the CPU the two parts give exactly the output of the whole model. Ships as <stem>.encoder.onnx + <stem>.recurrent.onnx in
-# models.json; run it on a newly exported frames.onnx (boundary model) or rmvpe.onnx, then `bun scripts/models.ts pack <dir>`.
+# models.json; run it on a newly exported rmvpe.onnx, then `bun scripts/models.ts pack <dir>`.
 # Needs Python with onnx and onnxruntime. The probe input (noise of the given shape) only finds the cut tensors' element types.
 # usage: python scripts/split_gru.py <model.onnx> <out dir> <probe input name> <probe shape>
-#   e.g. frames.onnx <dir> waveform 1x48000 ; rmvpe.onnx <dir> mel 1x128x320
+#   e.g. rmvpe.onnx <dir> mel 1x128x320
 import os
 import sys
 

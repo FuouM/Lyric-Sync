@@ -1,20 +1,20 @@
 // packages/lyricsync/src/evidence/boundary.ts
-// The trained syllable-boundary model (models/boundary: trained on GTSinger, fine-tuned on the Namine Ritsu database; scripts/gtsinger,
-// scripts/ritsu; exported by export_onnx.py).
-//   frames.encoder.onnx + frames.recurrent.onnx (frames.onnx cut before its GRU by scripts/split_gru.py; see split-model.ts)
-//                 the vocal (16 kHz, peak-normalised over the song) -> per frame (100 fps) a dim-wide embedding and a context-free boundary logit
+// The trained syllable-boundary model (models/boundary: a head on the encoder of the HuBERT aligners, trained on GTSinger and the Namine
+// Ritsu database with the previous, larger boundary model as its teacher; docs/guided.md).
+//   head.onnx     the encoder's layers mixed for it (HubertEncoder's `boundary`) and the same stretch of the vocal (16 kHz, peak-normalised
+//                 over the song) -> per frame (100 fps) a dim-wide embedding and a context-free boundary logit
 //   queries.onnx  one boundary's phone context (last two phones on the left, first three on the right, SIL past a rest; the boundary kind;
 //                 the language) -> a dim-wide query.
 // Score of boundary j at frame t: embedding_t . query_j / sqrt(dim) + logit_t (the guided solver's guide, engine/guided.ts).
 
 import * as fs from 'node:fs';
 import * as ort from 'onnxruntime-node';
-import type { InferenceDevice } from 'beatsync';
+import { executionProviders, type InferenceDevice } from 'beatsync';
 import { resampleBandLimited } from '../audio/audio.ts';
 import { stripPunctuation } from '../lyrics/clean.ts';
 import { dictionaryG2P } from '../lyrics/dictionary.ts';
 import { modelFile } from '../paths.ts';
-import { openSplitModel } from './split-model.ts';
+import type { HubertEncoder } from './hubert.ts';
 import type { BoundaryModelEvidence, Language, LyricsDefinition } from '../types.ts';
 
 interface BoundaryConfig {
@@ -22,9 +22,6 @@ interface BoundaryConfig {
   hop: number;
   fps: number;
   dim: number;
-  /** The frame model runs on windows of chunkSec + 2 padSec; each window keeps chunkSec of output. */
-  chunkSec: number;
-  padSec: number;
   phones: string[];
   aliases: Record<string, string>;
   kinds: BoundaryKind[];
@@ -166,12 +163,8 @@ export async function computeQueries(cfg: BoundaryConfig, definition: LyricsDefi
   return Object.fromEntries(queryMap);
 }
 
-/**
- * Frame embeddings of the whole vocal. The frame model runs on fixed windows (chunkSec + 2 padSec, the last one shifted back inside the
- * song) so the accelerator sees one input shape; each window contributes the chunkSec of frames at its centre (all of it for a song
- * shorter than a window).
- */
-async function computeFrames(cfg: BoundaryConfig, audio: Float32Array, sampleRate: number, device: InferenceDevice): Promise<Float32Array> {
+/** Frame embeddings of the whole vocal, on the encoder's song chunks. Two chunks share an overlap; each gives the half on its own side. */
+async function computeFrames(cfg: BoundaryConfig, audio: Float32Array, sampleRate: number, hubert: HubertEncoder, device: InferenceDevice): Promise<Float32Array> {
   // The model was trained on scipy-resampled (band-limited) audio; linear interpolation's aliasing costs accuracy (measured on the annotated songs).
   const signal = Float32Array.from(resampleBandLimited(audio, sampleRate, cfg.sampleRate));
   let peak = 0;
@@ -181,16 +174,19 @@ async function computeFrames(cfg: BoundaryConfig, audio: Float32Array, sampleRat
   const T = Math.floor(signal.length / cfg.hop);
   const stride = cfg.dim + 1;
   const out = new Float32Array(T * stride);
-  const step = Math.round(cfg.chunkSec * cfg.fps);
-  const pad = Math.round(cfg.padSec * cfg.fps);
-  const W = Math.min(T, step + 2 * pad);
-  const model = await openSplitModel('boundary', 'frames', device);
-  for (let f0 = 0; f0 < T; f0 += step) {
-    const a = Math.max(0, Math.min(f0 - pad, T - W));
-    const res = await model.run({ waveform: new ort.Tensor('float32', signal.slice(a * cfg.hop, (a + W) * cfg.hop), [1, W * cfg.hop]) });
-    const fr = res.frames!.data as Float32Array;
-    const n = Math.min(step, T - f0);
-    out.set(fr.subarray((f0 - a) * stride, (f0 - a + n) * stride), f0 * stride);
+  const chunks = await hubert.encodeSong(audio, sampleRate);
+  const frameAt = (sample: number): number => Math.min(T, Math.round((sample / sampleRate) * cfg.fps));
+  const model = await ort.InferenceSession.create(modelFile('boundary', 'head.onnx'), { executionProviders: executionProviders(device), graphOptimizationLevel: 'all' });
+  let from = 0;
+  for (const [k, { pos, end, boundary }] of chunks.entries()) {
+    const a = frameAt(pos);
+    const b = frameAt(end);
+    // The last chunk can lie wholly inside the overlap with the one before it, which then already reached the end of the song.
+    const to = end === audio.length ? T : Math.round((frameAt(chunks[k + 1]!.pos) + b) / 2);
+    const res = await model.run({ hidden: boundary, waveform: new ort.Tensor('float32', signal.slice(a * cfg.hop, b * cfg.hop), [1, (b - a) * cfg.hop]) });
+    out.set((res.frames!.data as Float32Array).subarray((from - a) * stride, (to - a) * stride), from * stride);
+    if (to === T) break;
+    from = to;
   }
   await model.release();
   return out;
@@ -200,13 +196,14 @@ export function readBoundaryConfig(): BoundaryConfig {
   return readConfig();
 }
 
-/** Runs the boundary model on a vocal (mono, any rate) for the lines of `definition`. */
+/** Runs the boundary model on a vocal (mono, 44.1 kHz as the aligners take it) for the lines of `definition`. */
 export async function extractBoundaryEvidence(
   audio: Float32Array,
   sampleRate: number,
   definition: LyricsDefinition,
+  hubert: HubertEncoder,
   device: InferenceDevice = 'gpu'
 ): Promise<BoundaryModelEvidence> {
   const cfg = readConfig();
-  return { fps: cfg.fps, dim: cfg.dim, frames: await computeFrames(cfg, audio, sampleRate, device), queries: await computeQueries(cfg, definition) };
+  return { fps: cfg.fps, dim: cfg.dim, frames: await computeFrames(cfg, audio, sampleRate, hubert, device), queries: await computeQueries(cfg, definition) };
 }

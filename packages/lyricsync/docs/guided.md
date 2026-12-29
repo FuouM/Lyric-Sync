@@ -4,24 +4,26 @@ The simple solver's vote-count chain ([simple.md](simple.md)) plus a trained **s
 
 ## The boundary model
 
-`models/boundary/` (`frames.encoder.onnx` + `frames.recurrent.onnx`, `queries.onnx`, `config.json`), run by `prepare` (about 5 s for a 3.2 min song on the GPU, about 20 s on the CPU). The frame model ships in two parts: the encoder runs on the GPU and the GRU part on the CPU (see [evidence.md](evidence.md)). On the CPU the two parts give exactly the output of the whole model. The output goes into the evidence (`boundary.bin`, `boundary.json`). The evidence key includes a fingerprint of the model, so after a model update `prepare` extracts the evidence of each workspace again (the first `prepare` after the update takes the full time).
+`models/boundary/` (`head.onnx`, `queries.onnx`, `config.json`), run by `prepare` (about 1 s for a 3.2 min song on the GPU, 1.4 s on the CPU). It is a small head on the speech encoder that the HuBERT aligners already run over the whole song (`models/hubert-base/encoder.onnx`, see [evidence.md](evidence.md)). The output goes into the evidence (`boundary.bin`, `boundary.json`). The evidence key includes a fingerprint of the model, so after a model update `prepare` extracts the evidence of each workspace again (the first `prepare` after the update takes the full time).
 
-- **Audio side** (the frame model): the vocal is resampled to 16 kHz with a band-limited (windowed-sinc) resampler and peak-normalised, then cut into fixed 26 s windows (20 s kept, 3 s of context either side). Each window goes through a frozen mHuBERT-147 backbone (its 13 hidden layers mixed with learned weights) and a log-mel front end, then a convolution and a two-layer bidirectional GRU. Out comes, at 100 frames per second, a 64-wide embedding and a context-free boundary logit.
+- **Audio side** (`head.onnx`): the encoder (chinese-hubert-base, frozen) runs on 30 s chunks that overlap by 2 s. Its third output, `encoder/boundary`, is a mix of its 13 hidden layers with weights learned for this head. The head joins that mix with a log-mel spectrogram of the same chunk (the vocal at 16 kHz, band-limited resampling, peak-normalised) and runs convolutions only. Out comes, at 100 frames per second, a 64-wide embedding and a context-free boundary logit. The log-mel level is the mean of the sung frames (within 40 dB of the loudest): a mean over all frames would shift with the silence in a chunk.
 - **Text side** (`queries.onnx`): each boundary is described by its phone context: the last two phones before it, the first three after it (`SIL` past a rest), the kind of boundary (line start, line end, word start, inside a word) and the language. English words are split into their sung syllables by maximal onset, the same rule the training labels follow. That description becomes a 64-wide query.
 - Score of boundary j at frame t: `embedding_t . query_j / 8 + logit_t`. Inside a boundary's candidate span (plus 0.1 s either side) a softmax over frames turns the scores into a distribution P.
 
-**Training**: GTSinger (English and Japanese studio singing, word- and phone-level labels), then fine-tuned on 40 songs of the Namine Ritsu Normal singing database (Japanese, hand-made phone labels; see below), targets at the **vowel onset** of each syllable. Fine-tuning started from the GTSinger checkpoint, with 30% of the training crops from Ritsu and 70% from GTSinger. The checkpoint was chosen by validation loss on GTSinger and Ritsu validation songs alone. The model never saw the annotated songs or the 10 Ritsu test songs used below. The training and benchmark code (`scripts/gtsinger/`, `scripts/ritsu/`, used in the commands below) lives in the research repository this package came from (probable-video-editor), not in this repository.
+**Training**: GTSinger (English and Japanese studio singing, word- and phone-level labels) and 40 songs of the Namine Ritsu Normal singing database (Japanese, hand-made phone labels; see below), targets at the **vowel onset** of each syllable; 20% of the labelled crops are from Ritsu. The previous boundary model (117 MB, on its own mHuBERT-147 backbone) was the teacher: the head also learns its probabilities and its frame embeddings, the latter on the vocals of the 100 MUSDB18 training songs too, without labels. The checkpoint with the lowest validation loss (GTSinger and Ritsu validation songs) was then trained 1,500 steps more with a loss that grows with the distance of a miss. The model never saw the annotated songs, the MUSDB18 test songs or the 10 Ritsu test songs used below. The training and benchmark code (`scripts/gtsinger/`, `scripts/ritsu/`, used in the commands below) lives in the research repository this package came from (probable-video-editor), not in this repository.
 
-**Weights**: the MatMul weights are stored as 8-bit integers (weight-only, blocks of 32 values with their own scale) and the other large weights as float16. Activations stay float32. That makes 117 MB instead of 394 MB, at no measurable cost. Measured on the previous (GTSinger-only) model:
+**Against the previous model**: the same solver and the same evidence otherwise, mean error in ms:
 
-| Frame model | Size | Anchored | Free |
-|---|---|---|---|
-| float32 | 394 MB | 16.47 | 23.46 |
-| float16 weights | 197 MB | 16.47 | 23.46 |
-| **int8 weights** (shipped) | **117 MB** | **16.49** | **23.47** |
-| int4 weights | 74 MB | 15.82 | 24.19 |
+| | Previous (117 MB) | Shipped (6 MB) |
+|---|---|---|
+| 45 English songs (MUSDB18 test, 10,719 words), free, no beats | 70.5 | 69.1 |
+| 10 Ritsu test songs, anchored / free | 15.2 / 16.5 | 15.1 / 16.5 |
+| the same without the snap | **9.7 / 10.3** | 10.1 / 10.7 |
+| 3 annotated songs, anchored / free | **16.6** / 24.2 | 18.3 / 24.3 |
 
-int4 moves results by up to 1.7 ms per song in either direction (free mode got worse overall), so it was not used.
+On the English songs the difference is not significant (95% interval over songs: 4.5 ms better to 1.0 ms worse per word). The annotated songs lose 1.7 ms in anchored mode; the solver's constants were chosen on them with the earlier models. The other results in this document were measured with the previous models.
+
+**Weights**: the MatMul weights of the head are stored as 8-bit integers (weight-only, blocks of 32 values with their own scale) and its other large weights as float16. Activations stay float32.
 
 ## The solver
 
@@ -127,7 +129,7 @@ bun scripts/ritsu/analyze_ritsu.ts --manifest .cache/ritsu/ritsu.test.json --onl
 
 ## Reproducing
 
-From the repository root, with the three projects prepared:
+These commands made and measured the previous model. From the repository root, with the three projects prepared:
 
 ```bash
 bun scripts/gtsinger/bench_guided.ts                 # the shipped configuration

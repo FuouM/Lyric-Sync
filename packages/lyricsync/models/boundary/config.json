@@ -3,8 +3,6 @@
   "hop": 160,
   "fps": 100,
   "dim": 64,
-  "chunkSec": 20.0,
-  "padSec": 3.0,
   "weights": "int8",
   "phones": [
     "<pad>",

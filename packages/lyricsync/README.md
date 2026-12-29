@@ -20,7 +20,7 @@ npm install lyricsync        # Node >= 20 (also runs on Bun)
 - A **clean, isolated vocal stem** (include backing vocals if your lyrics contain them). WAV is read natively; mp3/flac/m4a/ogg need `ffmpeg` on `PATH`.
 - The song's **beats**: either the full mix plus its approximate tempo (`--mix song.wav --bpm 120`; tracked with the `beatsync` package it depends on), or a beats JSON you already have (`--beats beats.json`).
 - English or Japanese (romaji) lyrics. Japanese lyrics in kanji and kana can be converted to romaji in the new-song wizard ("Convert from Japanese text", [Mecari](https://github.com/google/mecari)) or with `japaneseLyricsToRomaji` from the library. Not supported: Chinese, and lyrics in any other language.
-- Disk: the package is large (about 680 MB) because the models ship with it: HuBERT forced aligner (two models), RMVPE, HarmoF0, Swift-F0, the syllable-boundary model, and the piano and bass note models of `transcribe`. Their weights are stored in reduced precision at no measurable accuracy cost ([docs/evidence.md](docs/evidence.md#model-file-sizes)). In a source checkout the model weights are not in git: run `bun run fetch-models` at the repository root.
+- Disk: the package is large (about 570 MB) because the models ship with it: HuBERT forced aligner (two models), RMVPE, HarmoF0, Swift-F0, the syllable-boundary model, and the piano and bass note models of `transcribe`. Their weights are stored in reduced precision at no measurable accuracy cost ([docs/evidence.md](docs/evidence.md#model-file-sizes)). In a source checkout the model weights are not in git: run `bun run fetch-models` at the repository root.
 
 ## Quick start
 
@@ -159,7 +159,7 @@ What to take from this:
 
 ## Credits
 
-The syllable-boundary model (`models/boundary/`) is trained on [GTSinger](https://github.com/AaronZ345/GTSinger) and fine-tuned on the **"Namine Ritsu" singing database by Canon** (「波音リツ」歌声データベース, https://canon-voice.com/). The model only finds syllable boundaries; it does not produce singing voice.
+The syllable-boundary model (`models/boundary/`) is trained on [GTSinger](https://github.com/AaronZ345/GTSinger) and the **"Namine Ritsu" singing database by Canon** (「波音リツ」歌声データベース, https://canon-voice.com/). The model only finds syllable boundaries; it does not produce singing voice.
 
 ## How it works (short)
 
