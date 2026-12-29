@@ -16,7 +16,7 @@ import { solveAnalytic } from '../engine/analytic.ts';
 import { solveSimple } from '../engine/simple.ts';
 import { boundaryGuide, solveGuided } from '../engine/guided.ts';
 import { alignAnchoredLines, computeQueries, extractEvidence, loadEvidence, readBoundaryConfig, saveEvidence } from '../evidence/index.ts';
-import { HubertAligner } from '../evidence/hubert.ts';
+import { HubertAligner, HubertEncoder } from '../evidence/hubert.ts';
 import { loadAudioFile } from '../audio/audio.ts';
 import { parseStoredDefinition, readLyricsFile, resolveSyllables } from '../lyrics/index.ts';
 import type { AutoSplitNote } from '../lyrics/index.ts';
@@ -359,14 +359,15 @@ export class Session {
           say('Audio evidence is current (pitch tracking and acoustic frames kept); re-aligning text...');
           const t0 = Date.now();
           const audio = await loadAudioFile(this.vocalPath(), 44100);
-          const baseAligner = new HubertAligner('base', device);
+          const hubert = new HubertEncoder(device);
+          const baseAligner = new HubertAligner('base', device, hubert);
           say('Aligning full song (base model)...');
           const fullBase = await baseAligner.alignFullSong(audio, this.definition);
 
           let fullCombined: ConsensusLine[] | null = null;
           if (this.definition.language === 'en') {
             say('Aligning full song (combined model)...');
-            const combinedAligner = new HubertAligner('combined', device);
+            const combinedAligner = new HubertAligner('combined', device, hubert);
             fullCombined = await combinedAligner.alignFullSong(audio, this.definition);
           }
 

@@ -24,7 +24,7 @@ import {
   sigmoid,
   extractApProbabilities,
 } from './events.ts';
-import { getHubertDir } from './models.ts';
+import { getHubertDir, hubertEncoderFile } from './models.ts';
 
 export interface AlignedLineWord {
   w: string;
@@ -173,6 +173,53 @@ export function mapDecodedWordsToSyllables(
 const SONG_CHUNK_SEC = 30.0;
 const SONG_OVERLAP_SEC = 2.0;
 
+/** What the encoder makes of a piece of audio; feeds of both flavors' heads. */
+type HubertFeatures = Record<'encoder/units_aligned' | 'encoder/curves', ort.Tensor>;
+
+/**
+ * The speech encoder the base and combined aligners have in common (scripts/split_hubert.py). Give both aligners the same instance and
+ * it runs once over the audio they share: it keeps the features of the last song and of the last line slice.
+ */
+export class HubertEncoder {
+  private session: ort.InferenceSession | null = null;
+  private slice: { audio: Float32Array; features: HubertFeatures } | null = null;
+  private song: { audio: Float32Array; chunks: { pos: number; end: number; features: HubertFeatures }[] } | null = null;
+
+  constructor(private readonly device: InferenceDevice = 'gpu') {}
+
+  private async run(audio: Float32Array): Promise<HubertFeatures> {
+    this.session ??= await ort.InferenceSession.create(hubertEncoderFile(), {
+      executionProviders: executionProviders(this.device),
+      graphOptimizationLevel: 'all',
+    });
+    const outputs = await this.session.run({ waveform: new ort.Tensor('float32', audio, [1, audio.length]) });
+    const units = outputs['encoder/units_aligned'];
+    const curves = outputs['encoder/curves'];
+    if (!units || !curves) throw new Error('Missing expected features in HuBERT encoder outputs');
+    return { 'encoder/units_aligned': units, 'encoder/curves': curves };
+  }
+
+  /** Features of a short piece of audio, run in one go. */
+  public async encode(audio: Float32Array): Promise<HubertFeatures> {
+    if (this.slice?.audio !== audio) this.slice = { audio, features: await this.run(audio) };
+    return this.slice.features;
+  }
+
+  /** Features of a whole song, chunk by chunk ([pos, end) in samples). */
+  public async encodeSong(audio: Float32Array, sampleRate: number): Promise<{ pos: number; end: number; features: HubertFeatures }[]> {
+    if (this.song?.audio === audio) return this.song.chunks;
+    const chunkSamples = Math.round(SONG_CHUNK_SEC * sampleRate);
+    const hopSamples = Math.round((SONG_CHUNK_SEC - SONG_OVERLAP_SEC) * sampleRate);
+    const chunks: { pos: number; end: number; features: HubertFeatures }[] = [];
+    for (let pos = 0; pos < audio.length; pos += hopSamples) {
+      const end = Math.min(pos + chunkSamples, audio.length);
+      chunks.push({ pos, end, features: await this.run(audio.subarray(pos, end)) });
+    }
+    this.song = { audio, chunks };
+    return chunks;
+  }
+}
+
 /** Model outputs of one song chunk starting at sample `pos`. `frame` is vocab-major ([vocab, frames]). */
 interface ChunkOutput {
   pos: number;
@@ -195,7 +242,8 @@ export class HubertAligner {
 
   constructor(
     flavor: 'base' | 'combined',
-    private readonly device: InferenceDevice = 'gpu'
+    private readonly device: InferenceDevice = 'gpu',
+    private readonly encoder: HubertEncoder = new HubertEncoder(device)
   ) {
     this.modelDir = getHubertDir(flavor);
   }
@@ -204,7 +252,7 @@ export class HubertAligner {
     if (this.session && this.decoder && this.g2p && this.language === lang) return;
 
     this.language = lang;
-    const modelPath = path.join(this.modelDir, 'model.onnx');
+    const modelPath = path.join(this.modelDir, 'heads.onnx');
     if (!fs.existsSync(modelPath)) {
       throw new Error(`HuBERT ONNX model not found: ${modelPath}`);
     }
@@ -246,13 +294,9 @@ export class HubertAligner {
   private async songChunks(audioSamples: Float32Array): Promise<ChunkOutput[]> {
     if (this.song?.audio === audioSamples) return this.song.chunks;
     if (!this.session) throw new Error('HuBERT aligner not initialized');
-    const chunkSamples = Math.round(SONG_CHUNK_SEC * this.sampleRate);
-    const hopSamples = Math.round((SONG_CHUNK_SEC - SONG_OVERLAP_SEC) * this.sampleRate);
     const chunks: ChunkOutput[] = [];
-    for (let pos = 0; pos < audioSamples.length; pos += hopSamples) {
-      const end = Math.min(pos + chunkSamples, audioSamples.length);
-      const chunk = audioSamples.subarray(pos, end);
-      const outputs = await this.session.run({ waveform: new ort.Tensor('float32', chunk, [1, chunk.length]) });
+    for (const { pos, end, features } of await this.encoder.encodeSong(audioSamples, this.sampleRate)) {
+      const outputs = await this.session.run(features);
       const frameT = outputs.ph_frame_logits;
       const edgeT = outputs.ph_edge_logits;
       if (!frameT || !edgeT) throw new Error('Missing expected logits in HuBERT model outputs');
@@ -539,8 +583,7 @@ export class HubertAligner {
 
     const { phSeq, wordSeq, phIdxToWordIdx } = this.g2p.g2pWords(words);
     const wavLength = audioSlice.length / this.sampleRate;
-    const waveformTensor = new ort.Tensor('float32', audioSlice, [1, audioSlice.length]);
-    const outputs = await this.session.run({ waveform: waveformTensor });
+    const outputs = await this.session.run(await this.encoder.encode(audioSlice));
 
     const phFrameTensor = outputs.ph_frame_logits;
     const phEdgeTensor = outputs.ph_edge_logits;
