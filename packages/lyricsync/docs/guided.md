@@ -12,16 +12,17 @@ The simple solver's vote-count chain ([simple.md](simple.md)) plus a trained **s
 
 **Training**: GTSinger (English and Japanese studio singing, word- and phone-level labels) and 40 songs of the Namine Ritsu Normal singing database (Japanese, hand-made phone labels; see below), targets at the **vowel onset** of each syllable; 20% of the labelled crops are from Ritsu. The previous boundary model (117 MB, on its own mHuBERT-147 backbone) was the teacher: the head also learns its probabilities and its frame embeddings, the latter on the vocals of the 100 MUSDB18 training songs too, without labels. The checkpoint with the lowest validation loss (GTSinger and Ritsu validation songs) was then trained 1,500 steps more with a loss that grows with the distance of a miss. The model never saw the annotated songs, the MUSDB18 test songs or the 10 Ritsu test songs used below. The training and benchmark code (`scripts/gtsinger/`, `scripts/ritsu/`, used in the commands below) lives in the research repository this package came from (probable-video-editor), not in this repository.
 
-**Against the previous model**: the same solver and the same evidence otherwise, mean error in ms:
+**Against the previous model**, each with its own solver constants and the same evidence otherwise, mean error in ms:
 
 | | Previous (117 MB) | Shipped (6 MB) |
 |---|---|---|
-| 45 English songs (MUSDB18 test, 10,719 words), free, no beats | 70.5 | 69.1 |
-| 10 Ritsu test songs, anchored / free | 15.2 / 16.5 | 15.1 / 16.5 |
-| the same without the snap | **9.7 / 10.3** | 10.1 / 10.7 |
-| 3 annotated songs, anchored / free | **16.6** / 24.2 | 18.3 / 24.3 |
+| 45 English songs (MUSDB18 test, 10,719 words), free, no beats | 70.5 | 69.0 |
+| the same songs, 929 lines pinned at both ends, the 8,678 words inside | 48.3 | **44.9** |
+| 10 Ritsu test songs, anchored / free | 15.2 / 16.5 | 15.3 / 16.6 |
+| the same without the snap | 9.7 / 10.3 | 9.7 / 10.3 |
+| 3 annotated songs, anchored / free | **16.6** / 24.2 | 18.2 / 24.1 |
 
-On the English songs the difference is not significant (95% interval over songs: 4.5 ms better to 1.0 ms worse per word). The annotated songs lose 1.7 ms in anchored mode; the solver's constants were chosen on them with the earlier models. The other results in this document were measured with the previous models.
+In free mode the difference on the English songs is not significant. The loss of the annotated songs in anchored mode is one word, the held "none" at the end of line 13 of breaked and breaked_retro, which lands 1.2 s late: the whole-song aligner (below) puts it at the end of the line, although the model gives the right time 96% in breaked_retro. The previous model's estimate was 0.8 s late there, close enough for the solver to recover. Leaving pinned lines out of the whole-song aligner corrects this word but costs 7.5 ms per word on the 929 pinned lines, so they stay in. The other results in this document were measured with the previous models.
 
 **Weights**: the MatMul weights of the head are stored as 8-bit integers (weight-only, blocks of 32 values with their own scale) and its other large weights as float16. Activations stay float32.
 
@@ -41,6 +42,8 @@ On the English songs the difference is not significant (95% interval over songs:
   | No snap, anchored / free | 18.74 / 26.92 -> 18.80 / 26.77 | 14.88 / 22.42 -> 14.62 / 21.95 |
 
   The temperature was chosen from 0.25, 0.5, 0.75, 1, 2 and 4: 0.25 is the only value that is not worse on any of the annotated songs, the two partly calibrated hard-case songs (pdoom, breaked_jazzpop) and the Ritsu test songs. A solve takes about 30% longer (one more forward-backward pass per line).
+- With the current model the decoding is the best path for English (`mbrTemp` 0) and the least expected error at temperature 1 for Japanese: on the five Ritsu test songs that were not used to choose it, 11.0 / 11.7 -> 10.7 / 11.4 (no snap). On held-out English songs it made no gain.
+- The thresholds of the next item are now `guideAdaptLo` 0.77 and `guideAdaptHi` 0.85, because the current model is surer of itself: s is 0.86 to 0.92 on the Ritsu test songs, up to 0.74 on the annotated songs and up to 0.79 on the 45 English songs. The numbers in the item are those of the previous model.
 - Song-adaptive guide weight (`guideAdaptLo` 0.7, `guideAdaptHi` 0.8, `guideAdaptMax` 3.33): after the solve, s = the guide's mean probability mass (within 35 ms) on the chosen interior boundaries. On clean vocals the boundary model is sharp and right: its top candidate alone beats the full solver (Ritsu test, anchored, interior boundaries: 7.2 ms against 12.8). On separated stems it is flatter and worse alone (annotated songs: 24.2 against 16.2), and the votes carry the solve. Measured s (free mode): 0.80 to 0.88 on all 50 Ritsu songs; 0.55 to 0.68 on every separated stem (the three annotated songs, pdoom, breaked_jazzpop, breaked_neuro, ailusion). When s is above 0.7 the song is solved again with the guide weight scaled by up to 3.33 (full at s = 0.8). On the stems nothing changes; on Ritsu (mean error, ms):
 
   | Ritsu test songs | Fixed guide weight | Adaptive |
