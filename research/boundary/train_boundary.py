@@ -154,12 +154,15 @@ def window_loss(model, fr, items, sigma_frames=1.5):
     return -(target * F.log_softmax(logits, dim=1)).sum(1).mean(), logits
 
 
-def make_batch(data, wav_of, rng, batch, crop_s):
+def make_batch(data, wav_of, rng, batch, crop_s, crops=None):
+    """crops: a list that receives each crop's (entry, start sample)."""
     crop = int(crop_s * SR)
     wavs, others, items = [], [], []
     for bi in range(batch):
         e = data.train[rng.choice(len(data.train), p=data.weights)]
-        start = 0 if e["length"] <= crop else rng.integers(0, e["length"] - crop)
+        start = 0 if e["length"] <= crop else int(rng.integers(0, e["length"] - crop)) // 160 * 160
+        if crops is not None:
+            crops.append((e, start))
         x = wav_of(e, start, min(crop, e["length"]))
         x = np.pad(x, (0, crop - len(x)))
         o = data.train[rng.choice(len(data.train), p=data.weights)]

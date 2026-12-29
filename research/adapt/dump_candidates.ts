@@ -29,8 +29,8 @@ const sylOut = fs.openSync(path.join(outDir, `${set}.syl.jsonl`), 'w');
 
 export const FEATURES = [
   'd', 'absd', 'isCur', 'u', 'uRel', 'uRank', 'm25', 'm1', 'guide', 'guideRel',
-  'nRmvpe', 'nHarmo', 'nSwift', 'nEdge', 'nEdge1', 'nBeat', 'nEighth', 'nAudio', 'nRaw',
-  'dRmvpe', 'dHarmo', 'dSwift', 'dEdge', 'dEdge1', 'dBeat', 'dEighth', 'dAudio', 'dRaw0', 'dRaw1', 'dRmvpeEnd', 'dHarmoEnd',
+  'nRmvpe', 'nHarmo', 'nSwift', 'nEdge', 'nEdge1', 'nBeat', 'nEighth', 'nRaw',
+  'dRmvpe', 'dHarmo', 'dSwift', 'dEdge', 'dEdge1', 'dBeat', 'dEighth', 'dRaw0', 'dRaw1', 'dRmvpeEnd', 'dHarmoEnd',
   'prior16', 'durPrev', 'durNext', 'durPrev16', 'durNext16', 'logDurRatio',
   'nucPrev', 'silPrev', 'nucNext', 'silNext', 'fadeLast', 'riseFirst', 'fadeNuc', 'riseNuc', 'rms05', 'rms10', 'rms03',
   'beatPhase', 'beatDur', 's16', 'meanDur', 'm', 'pos', 'isWord', 'vowelInit', 'openPrev', 'nCands', 'curM25', 'curU', 'snapMoved',

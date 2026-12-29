@@ -42,6 +42,26 @@ python research/boundary/export_onnx.py \
   --check <path-to-test-vocal.wav>
 ```
 
+### The shipped model: a head on HubertFA's encoder
+The app runs `chinese-hubert-base` over every song for the forced aligners, so the boundary model is a small head on it, taught by the previous model (`shipped` below). Its checkpoints are in the release `boundary-checkpoints-v1`.
+```bash
+# Teacher: the previous model, rebuilt from its ONNX files (release models-v2: lyricsync.boundary.frames.*.onnx, lyricsync.boundary.queries.onnx)
+python research/boundary/onnx_to_checkpoint.py <dir with the previous boundary ONNX files> .cache/shipped <vocal.wav>
+python research/boundary/fetch_musdb.py .cache/musdb_train_ds --test-zip .cache/musdb/musdb18.zip
+python research/boundary/teacher_frames.py .cache/shipped shipped .cache/gtsinger_ds_full .cache/ritsu_ds .cache/musdb_train_ds
+
+ARGS="--encoder frozen:cnhubert --data .cache/gtsinger_ds_full,.cache/ritsu_ds@0.2 --teacher .cache/shipped --frames shipped --stems .cache/musdb_train_ds"
+python research/boundary/train_student.py --out .cache/long/cnhubert --steps 3000 $ARGS
+python research/boundary/train_student.py --out .cache/long/cnhubert_emd --steps 1500 --lr 3e-4 --emd 0.05 --init .cache/long/cnhubert/best.pt $ARGS
+python research/boundary/export_shared.py .cache/long/cnhubert_emd/best.pt <hubert-base/encoder.onnx without the boundary output> <out models dir> <44.1 kHz vocal.wav>
+```
+`distill_fast.py` compares teachers on a small fixed pool of crops in minutes. What was learned with it and with the long runs (45 MUSDB18 test songs, mean word-start error; previous model 70.5 ms):
+
+- Copying the previous boundary model's outputs helps; copying raw HuBERT or MERT layers does not.
+- Encoders trained from scratch (4 to 8 conformer blocks, 7 to 11M parameters) match the teacher on validation but not on real songs (73.0 ms at best).
+- The head on the frozen encoder gets 68.1 to 68.4 ms over three runs, two of them independent, and 69.1 ms in the app.
+- A log-mel level averaged over all frames of a window shifts with its silence. Taking it from the sung frames only gained 2 ms.
+
 ---
 
 ## 2. Japanese Singing Database (Namine Ritsu)
@@ -68,6 +88,9 @@ Prepares the 50-song Namine Ritsu Japanese database for evaluation and fine-tuni
 ---
 
 ## 3. Benchmarks & Evaluation
+
+### English benchmark, MUSDB18 test songs (`musdb_bench.ts`):
+`musdb_build.py` makes the songs, `musdb_bench.ts prepare` their evidence, `musdb_bench.ts run` the table. `--guide <dir>` compares boundary models, `--alt` pitch models. `ablate_models.ts` does the same on songs with calibrated syllables (the annotated songs, Ritsu).
 
 ### 4-Song Calibrated Benchmark (`bench4.ts`):
 Evaluates the guided solver against 4 human-calibrated ground truth songs (`breaked`, `breaked_retro`, `suika_retro`, `pdoom`):

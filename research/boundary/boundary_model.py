@@ -46,6 +46,17 @@ class LogMel(nn.Module):
         return m.transpose(1, 2)
 
 
+class VoicedLogMel(LogMel):
+    """Subtracts the mean of the frames within 40 dB of the loudest one. LogMel's mean over all frames puts the sung frames of a song window
+    that is half silence far above where short training crops have them."""
+
+    def forward(self, wav):
+        m = self.mel(wav).clamp_min(1e-6).log()
+        level = m.mean(1, keepdim=True)
+        on = (level > level.amax(2, keepdim=True) - 9.2).float()
+        return (m - (level * on).sum(2, keepdim=True) / on.sum(2, keepdim=True)).transpose(1, 2)
+
+
 class BoundaryModel(nn.Module):
     def __init__(self, ssl, finetune=0, d=64, hidden=256, cached_dim=0, ev_dim=0):
         """ssl: the backbone, or None for a log-mel-only model. finetune: how many of its top transformer layers train (in fp32); the rest stay
@@ -74,6 +85,13 @@ class BoundaryModel(nn.Module):
         self.lang_emb = nn.Embedding(len(LANGS), 8)
         self.query = nn.Sequential(nn.Linear(CTX * 48 + 16 + 8, 256), nn.GELU(), nn.Linear(256, d))
         self.d = d
+
+    def train(self, mode=True):
+        """The backbone stays in eval mode: its dropout, layer drop and time masking are not for a frozen feature extractor."""
+        super().train(mode)
+        if self.ssl is not None:
+            self.ssl.eval()
+        return self
 
     def features(self, wav):
         """wav (B, S) at 16 kHz, peak-normalised -> (layer-mixed backbone features (B, T50, 768) or None, log-mel (B, T, 80)), T = S // 160."""
