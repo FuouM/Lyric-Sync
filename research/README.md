@@ -92,6 +92,8 @@ Prepares the 50-song Namine Ritsu Japanese database for evaluation and fine-tuni
 ### English benchmark, MUSDB18 test songs (`musdb_bench.ts`):
 `musdb_build.py` makes the songs, `musdb_bench.ts prepare` their evidence, `musdb_bench.ts run` the table. `--guide <dir>` compares boundary models, `--alt` pitch models. `ablate_models.ts` does the same on songs with calibrated syllables (the annotated songs, Ritsu).
 
+`musdb_pinned.ts` pins both ends of every line and scores the words inside. `tune_guided.ts` sweeps the guided solver's constants for a boundary model on worker threads (a few seconds per setting); it chooses on one half of the songs and reports the other half with `eval`.
+
 ### 4-Song Calibrated Benchmark (`bench4.ts`):
 Evaluates the guided solver against 4 human-calibrated ground truth songs (`breaked`, `breaked_retro`, `suika_retro`, `pdoom`):
 
