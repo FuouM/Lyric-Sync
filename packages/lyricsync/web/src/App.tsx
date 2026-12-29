@@ -15,6 +15,7 @@ import { Logo } from "./components/Logo";
 import type { LineReview } from "../../src/types";
 import { isNumber, isRecord, isStringArray } from "../../src/guards";
 import { AudioPlayer, audibleTracks, bufferPeaks, UNITY_MIX, wholeBuffer, type TrackClip, type TrackMix } from "./lib/audio-player";
+import { SpectrogramCache } from "./lib/spectrogram-cache";
 import { storeLibraryHandle, getStoredLibraryHandle, clearStoredLibraryHandle } from "./lib/idb-storage";
 import {
   backupLyricsText,
@@ -129,6 +130,8 @@ export function App() {
   // Analysis data
   const [vocalPeaks, setVocalPeaks] = createSignal<Float32Array | undefined>();
   const [mixPeaks, setMixPeaks] = createSignal<Float32Array | undefined>();
+  /** The decoded mix and vocal stem, for their spectrograms. */
+  const [stemBuffers, setStemBuffers] = createSignal<{ mix?: AudioBuffer; vocal?: AudioBuffer }>({});
   const [pitchContour, setPitchContour] = createSignal<number[] | undefined>();
   const [beats, setBeats] = createSignal<number[] | undefined>();
   const [downbeats, setDownbeats] = createSignal<number[] | undefined>();
@@ -164,6 +167,8 @@ export function App() {
   const [metronome, setMetronome] = persistedSignal("lyricsync.editor.metronome", false);
   const [follow, setFollow] = persistedSignal("lyricsync.editor.follow", true);
   const [showPitch, setShowPitch] = persistedSignal("lyricsync.editor.showPitch", true);
+  /** The timeline's audio tracks show spectrograms instead of waveforms. */
+  const [showSpectrogram, setShowSpectrogram] = persistedSignal("lyricsync.editor.showSpectrogram", false);
   /** Auto-time moves solved boundaries near a beat onto it (how hand-calibrated lyrics look); off keeps the acoustic times. */
   const [solveSnap, setSolveSnap] = persistedSignal("lyricsync.editor.solveSnap", true);
   /** The last Auto-time of the open song in both snap settings, so switching the setting re-times unpinned syllables at once. */
@@ -178,6 +183,10 @@ export function App() {
     },
   });
   const [status, setStatus] = createSignal("Open a song folder to start.");
+  const spectrograms = new SpectrogramCache((message) => setStatus(`Cannot compute the spectrogram: ${message}`));
+  onCleanup(() => spectrograms.clear());
+  /** The spectrogram of `buffer` while they are shown; undefined = draw the waveform (off, or not computed yet). */
+  const spectrogramOf = (buffer: AudioBuffer | undefined) => (showSpectrogram() && buffer ? spectrograms.get(buffer) : undefined);
   /**
    * Where the editor server runs the models (GET/POST /api/config, server/device.ts). "gpu" uses `gpuProvider`; when it is null the
    * machine has no GPU provider and "gpu" runs on the CPU. null: no server answered (Solve features need it anyway).
@@ -1021,6 +1030,7 @@ export function App() {
         secPerTick: secPerTick(render),
         clips,
         peaks: a?.peaks,
+        spectrogram: spectrogramOf(a?.buffer),
         mix: mixes[`lane:${lane.id}`] ?? UNITY_MIX,
         audible: sounding.has(`lane:${lane.id}`),
         warning: clips.find((c) => c.warning)?.warning ?? null,
@@ -1292,12 +1302,14 @@ export function App() {
       setRenders(songRenders);
       setPlacements(songRenders?.placements ?? null);
       setLaneAudio({});
+      setStemBuffers({});
+      spectrograms.clear();
       setTrackMix({});
       // Without a vocal stem only the mix preset makes sense; the saved preference stays for songs that have one.
       applyMonitor(files.vocal ? monitor() : "mix");
       const stems = [
-        { id: "mix", file: files.mix, setPeaks: setMixPeaks },
-        ...(files.vocal ? [{ id: "vocal", file: files.vocal, setPeaks: setVocalPeaks }] : []),
+        { id: "mix" as const, file: files.mix, setPeaks: setMixPeaks },
+        ...(files.vocal ? [{ id: "vocal" as const, file: files.vocal, setPeaks: setVocalPeaks }] : []),
       ];
       for (const { id, file, setPeaks } of stems) {
         file.blob
@@ -1308,6 +1320,7 @@ export function App() {
               if (token !== loadToken) return;
               player!.setTrack(id, buffer, wholeBuffer(id, buffer), true);
               setPeaks(bufferPeaks(buffer, PEAKS_PER_SEC));
+              setStemBuffers({ ...stemBuffers(), [id]: buffer });
             },
             (err: unknown) => setStatus(`Cannot decode ${file.name}: ${errorMessage(err)}`)
           );
@@ -1729,6 +1742,7 @@ export function App() {
           { label: "Snap", shortcut: "S", action: () => setSnap(!snap()), checked: snap() },
           { label: "Razor Tool", shortcut: "R", action: () => toggleRazor(), checked: razor() },
           { label: "Pitch Contour", action: () => setShowPitch(!showPitch()), checked: showPitch() },
+          { label: "Spectrogram", action: () => setShowSpectrogram(!showSpectrogram()), checked: showSpectrogram() },
           "separator",
           ...Object.entries(sw.themes).map(([id, def]) => ({ label: `Theme: ${def.label}`, action: () => sw.setTheme(id), checked: swState.theme() === id })),
         ],
@@ -1935,6 +1949,10 @@ export function App() {
           mixPeaks={mixPeaks()}
           vocalPeaks={vocalPeaks()}
           peaksPerSec={PEAKS_PER_SEC}
+          mixSpectrogram={spectrogramOf(stemBuffers().mix)}
+          vocalSpectrogram={spectrogramOf(stemBuffers().vocal)}
+          showSpectrogram={showSpectrogram()}
+          onToggleSpectrogram={() => setShowSpectrogram(!showSpectrogram())}
           pitchContour={pitchContour()}
           showPitch={showPitch()}
           snapEnabled={snap()}

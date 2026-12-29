@@ -6,7 +6,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { applyPath, buildLineSkeleton } from '../../packages/lyricsync/src/engine/boundary_dp.ts';
 import type { ConsensusLine } from '../../packages/lyricsync/src/engine/consensus.ts';
-import { audioOnsets, clipLineOverlaps, eighthGrid, GUIDED_DESIGN, joinLineEnds, lineEvents, pairTables, unaryRows, type GuidedDesign } from '../../packages/lyricsync/src/engine/guided.ts';
+import { clipLineOverlaps, eighthGrid, GUIDED_DESIGN, joinLineEnds, lineEvents, pairTables, unaryRows, type GuidedDesign } from '../../packages/lyricsync/src/engine/guided.ts';
 import { fitLineExtents, prepareSolve } from '../../packages/lyricsync/src/engine/solve.ts';
 import type { SolveInput } from '../../packages/lyricsync/src/types.ts';
 
@@ -100,7 +100,6 @@ export function solveLineModel(input: Omit<SolveInput, 'weights'> & { model: Lin
   const pinnedEnd = new Map(linePins.flatMap((lp) => (lp.pins[lp.syllableCount] === undefined ? [] : [[lp.lineIndex, lp.pins[lp.syllableCount]!] as const])));
   const beats = input.evidence.beats;
   const eighths = votes > 0 || pairVotes > 0 ? eighthGrid(ev.events, D) : [];
-  const audio = (votes > 0 || pairVotes > 0) && D.audioVote > 0 ? audioOnsets(input.evidence.audio, input.evidence.sampleRate, D) : [];
   for (const i of order) {
     const lp = linePins[i]!;
     const line = lines[lp.lineIndex]!;
@@ -141,7 +140,7 @@ export function solveLineModel(input: Omit<SolveInput, 'weights'> & { model: Lin
     if (votes > 0 || pairVotes > 0) {
       const prior = sk.cands;
       sk.cands = times;
-      const le = lineEvents(sk, eighths, audio, D);
+      const le = lineEvents(sk, eighths, D);
       if (votes > 0) unaryRows(sk, le, lp.pins, null, D).forEach((row, j) => row.forEach((v, k) => { un[j]![k]! += votes * v; }));
       if (pairVotes > 0) handPairs = pairTables(sk, le, D);
       sk.cands = prior;

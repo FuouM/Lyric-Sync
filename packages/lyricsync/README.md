@@ -20,7 +20,7 @@ npm install lyricsync        # Node >= 20 (also runs on Bun)
 - A **clean, isolated vocal stem** (include backing vocals if your lyrics contain them). WAV is read natively; mp3/flac/m4a/ogg need `ffmpeg` on `PATH`.
 - The song's **beats**: either the full mix plus its approximate tempo (`--mix song.wav --bpm 120`; tracked with the `beatsync` package it depends on), or a beats JSON you already have (`--beats beats.json`).
 - English or Japanese (romaji) lyrics. Japanese lyrics in kanji and kana can be converted to romaji in the new-song wizard ("Convert from Japanese text", [Mecari](https://github.com/google/mecari)) or with `japaneseLyricsToRomaji` from the library. Not supported: Chinese, and lyrics in any other language.
-- Disk: the package is large (about 720 MB) because the models ship with it: HuBERT forced aligner (two models), RMVPE, HarmoF0, Swift-F0 and the syllable-boundary model. Their weights are stored in reduced precision at no measurable accuracy cost ([docs/evidence.md](docs/evidence.md#model-file-sizes)). In a source checkout the model weights are not in git: run `bun run fetch-models` at the repository root.
+- Disk: the package is large (about 680 MB) because the models ship with it: HuBERT forced aligner (two models), RMVPE, HarmoF0, Swift-F0, the syllable-boundary model, and the piano and bass note models of `transcribe`. Their weights are stored in reduced precision at no measurable accuracy cost ([docs/evidence.md](docs/evidence.md#model-file-sizes)). In a source checkout the model weights are not in git: run `bun run fetch-models` at the repository root.
 
 ## Quick start
 
@@ -83,18 +83,35 @@ await session.prepare();                                    // the evidence depe
 `lyricsync/song-folder` reads a song folder (the layout the New Song wizard writes). It does not load the models, so other tools (for example the pve video editor) can import it. It needs Bun: `prompt.yaml` is parsed with `Bun.YAML`. The same functions are also in the main entry.
 
 ```ts
-import { readCalibratedLyrics, readFeatures, readSingers, readSongPrompt, readTimingAi, readUst, songFolderPaths } from 'lyricsync/song-folder';
+import { readCalibratedLyrics, readFeatures, readSingers, readSongPrompt, readTimingAi, readTranscription, readUst, songFolderPaths } from 'lyricsync/song-folder';
 
-const prompt = readSongPrompt(dir);      // mixPath, stems { vocal, mainVocal, drums, bass, other }, nearestBpm, firstDownbeat
+const prompt = readSongPrompt(dir);      // mixPath, stems { vocal, mainVocal, drums, bass, piano, other }, nearestBpm, firstDownbeat
 const timing = readTimingAi(dir);        // generated/timing.ai.json: duration, bpm, beat_period, beats, downbeats
 const lyrics = readCalibratedLyrics(dir); // user_input/lyrics.calibrated.json: sections, lines[].words[].syl / sylText
 const ko = readCalibratedLyrics(dir, 'ko'); // the calibration file of singer "ko" (user_input/singers.json)
 const singers = readSingers(dir);        // user_input/singers.json, or null
 const ust = readUst(dir, 'te_0.ust');    // user_input/ust/te_0.ust: tempo, voiceDir, notes[] with absolute ticks
 const features = readFeatures(dir);      // generated/features.json v1 (beatsync features)
+const played = readTranscription(dir);   // generated/transcription.json (lyricsync transcribe), or null
 ```
 
 Each reader checks the file. A missing file gives an error with the full path of the file.
+
+### Notes of the stems
+
+```bash
+lyricsync transcribe <song>       # writes generated/transcription.json and .mid: a pitch per sung syllable, piano, bass and drums
+```
+
+`--only chords` adds the chords of the whole mix, guitars and synths included. See [docs/transcribe.md](docs/transcribe.md) for loose files, the models, what was measured and the limits.
+
+### The song as text
+
+```bash
+lyricsync sheet <song>            # prints a line per bar: chords, vocal notes and lyric, piano, bass, drums, loudness
+```
+
+For a reader that cannot hear the song, such as an AI agent. The chords and the key are worked out from the transcribed notes, or the chords are those heard in the mix (`transcribe <song> --only chords`). See [docs/sheet.md](docs/sheet.md).
 
 ### UTAU songs (UST)
 
@@ -103,6 +120,7 @@ A song with rendered UST vocal tracks (`generated/renders/`, `user_input/placeme
 ```bash
 lyricsync notes <song> [--json]              # writes generated/notes.json: every UST note that a placed clip plays, on the song grid
 lyricsync import ust <song> [--dry] [--json] # writes the singers' calibration files from the placed notes and user_input/ust.map.json
+lyricsync import vsq <song> --file <vsq> [--track n] [--offset s] [--dry] [--json] # writes lyrics.calibrated.json from the notes of a VOCALOID2 file
 ```
 
 `import ust` runs every check of `user_input/ust.map.json` first. A failure names the lane, the lyric line and the UST note number, and nothing is written. `--dry` runs the checks and writes nothing. File formats: [docs/formats.md](docs/formats.md) (singers, UST files, placed notes, UST map, UST import). Complete workflow guide: [docs/multivocal-ust-workflow.md](docs/multivocal-ust-workflow.md).
@@ -132,6 +150,7 @@ What to take from this:
 - `--method guided` ([docs/guided.md](docs/guided.md)) adds a trained syllable-boundary model to the simple solver. The model has never seen these songs; only the solver's handful of constants were set on them. The trained method's in-sample numbers look better in anchored mode, but its held-out ones (22.9 / 33.3) are what a new song gets: its 3,500 weights fit the three songs.
 - The guided method snaps boundaries within 55 ms of a beat onto the beat, as the calibrated songs are. `--no-snap` keeps the acoustic times. On acoustic labels it is more accurate: on 10 held-out songs of the Namine Ritsu database, 14.9 / 22.5 without the snap against 18.2 / 26.9 with it ([docs/guided.md](docs/guided.md#beat-snap-and-natural-timing)).
 - Knowing the line edges is worth about 7 ms. Pinning even a few lines you have verified helps those lines directly.
+- The guided numbers predate its whole-song aligner for English. On 22 held-out English songs that step cut the mean word-start error (capped at 1 s per word) from 64 to 53 ms in free mode ([docs/guided.md](docs/guided.md#whole-song-aligner-english)).
 - **Three songs is a small sample.** Treat these as an indication, not a guarantee; accuracy on a new song and singer can differ, particularly for sustained notes and melismas.
 
 `--method trained` ([docs/training.md](docs/training.md)) uses one DP stage in free mode and two in anchored mode: a second stage was kept only where it helped held-out accuracy. The research implementation it was extracted from reaches about 20.2 ms held-out (anchored) with its own evidence files; the solver here reproduces that implementation exactly on identical evidence, and the remaining gap is the evidence ([docs/evidence.md](docs/evidence.md)).
@@ -144,13 +163,15 @@ The syllable-boundary model (`models/boundary/`) is trained on [GTSinger](https:
 
 ## How it works (short)
 
-`prepare` runs a HuBERT forced aligner over the vocal (full song, and per anchored line), pitch trackers (RMVPE, Swift-F0, HarmoF0), the beat track, acoustic boundary/breath detectors and the syllable-boundary model. The default `solve` builds a starting alignment, refines it by pitch/beat/edge consensus, then picks every line's boundaries as the best-scoring chain of candidate times: votes from the evidence sources, duration and beat-grid terms, and the boundary model's probability that each particular boundary sits at that time. Pinned boundaries are single-candidate nodes, so they come out exactly and their neighbours adapt. The `review` ranking comes from each boundary's posterior.
+`prepare` runs a HuBERT forced aligner over the vocal (full song, and per anchored line), pitch trackers (RMVPE, Swift-F0, HarmoF0), the beat track, acoustic boundary/breath detectors and the syllable-boundary model. The default `solve` builds a starting alignment, refines it by pitch/beat/edge consensus (for English, a whole-song pass over the boundary model and the phone posteriors then replaces it), then picks every line's boundaries as the best-scoring chain of candidate times: votes from the evidence sources, duration and beat-grid terms, and the boundary model's probability that each particular boundary sits at that time. Pinned boundaries are single-candidate nodes, so they come out exactly and their neighbours adapt. The `review` ranking comes from each boundary's posterior.
 
 ## Docs
 
 - [docs/workflow.md](docs/workflow.md) is the step-by-step guide; [AGENTS.md](AGENTS.md) is the terse version for automated agents.
 - [docs/refinement.md](docs/refinement.md): the interactive loop, anchor levels, editor round trip.
 - [docs/formats.md](docs/formats.md): every input and output file.
+- [docs/transcribe.md](docs/transcribe.md): the notes of the vocal, piano, bass and drum stems, as JSON and MIDI.
+- [docs/sheet.md](docs/sheet.md): the song as text, a line per bar, with chords and key.
 - [docs/multivocal-ust-workflow.md](docs/multivocal-ust-workflow.md): multi-vocal, synthesizer, and post-DAW chopped alignment workflow.
 - [docs/evidence.md](docs/evidence.md): what `prepare` computes, models, fidelity to the research pipeline.
 - [docs/training.md](docs/training.md): training weights on your own annotated songs.

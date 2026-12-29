@@ -28,7 +28,7 @@ export type ProgressCallback = (message: string, progress?: { loaded: number; to
 
 /**
  * Model distribution asset cache.
- * Resolves models and binary resources by logical name (e.g., 'boundary/frames.onnx', 'hubert-base/model.onnx').
+ * Resolves models and binary resources by logical name (e.g., 'boundary/frames.onnx', 'hubert-base/heads.onnx').
  */
 export interface ModelStore {
   /** Returns the local filesystem path (in Node) or memory/URL pointer to the model binary */

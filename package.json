@@ -13,5 +13,8 @@
     "build:web": "bun run --cwd packages/lyricsync/web build",
     "typecheck": "bun run --cwd packages/beatsync typecheck && bun run --cwd packages/lyricsync typecheck && bun run --cwd packages/lyricsync/web typecheck",
     "test": "bun run --cwd packages/beatsync test && bun run --cwd packages/lyricsync test"
+  },
+  "overrides": {
+    "parse5": "^8.1.1"
   }
 }

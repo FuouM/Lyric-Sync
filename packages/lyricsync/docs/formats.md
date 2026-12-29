@@ -100,7 +100,19 @@ Run `lyricsync grid <song>`, or turn on Exact BPM in the editor's Tempo Map grou
 - `duration` is the length of the mix (`files.song`), rounded to 1e-3 s.
 - The grid has every beat in the song, up to the end of the mix. A beat up to 0.5 ms after `duration` still counts, because `duration` is rounded. A song of 170.667 s at 135 BPM has 385 beats (0 to 384) and 97 downbeats.
 - When `first_downbeat_s` is more than 0, the grid also has the beats before bar 1 (pickup beats), down to 0 s.
-- Bar 1 is a downbeat. Every 4th beat from it, forward and back, is a downbeat (4/4).
+- Bar 1 is a downbeat. Every 4th beat from it, forward and back, is a downbeat (4/4), unless the song has `time_signatures`.
+- `time_signatures` in `prompt.yaml` lists the bars where the meter changes. From bar `bar` on, a bar has `beats` beats (quarter notes). The bars before the first entry are 4/4. Pickup bars are as long as bar 1. A single 2/4 bar needs two entries:
+
+  ```yaml
+  time_signatures:
+    - bar: 48
+      beats: 2
+    - bar: 49
+      beats: 4
+  ```
+
+- `lyricsync grid <song> --time-signatures <file>` copies the time signatures of a MIDI or VSQ file into `prompt.yaml` and writes the grid. Bar 1 of the file is bar 1 of the song. The tempo of the file is not used. A bar that is not a whole number of quarter notes (7/8) is an error.
+- The wizard has no control for this: a new song is 4/4. The tempo re-fit of the editor keeps `time_signatures`. The editor itself still draws 4/4 bar lines when `first_downbeat_s` is set. The file is correct.
 - `tempo_changes` and `beat_pins` in the file are ignored. They stay in the file, so you can go back to `grid: tracked`.
 - A `grid` value other than `tracked` or `fixed` is an error. `lyricsync grid` on a song without `grid: fixed` is an error.
 - Calibration files, `generated/notes.json` and the other files that use the grid do not change by themselves. Run `lyricsync notes <song>` again to put the notes on the new grid.
@@ -218,6 +230,34 @@ A MIDI tick is a musical position. Song beat = tick / division + offset. The MID
 - `beat` and `endBeat` are song beats. `start` and `end` are seconds. All four are rounded to 1e-6.
 - Notes are sorted by `start`, then track, then pitch.
 
+## Transcription (`lyricsync transcribe <song>`)
+
+`generated/transcription.json` holds the notes of the stems. What reads them and how far to trust them: [transcribe.md](transcribe.md). `readTranscription(dir)` of `lyricsync/song-folder` reads and checks the file.
+
+```json
+{ "v": 1,
+  "parts": {
+    "vocal": { "source": ["lead.wav"], "method": "rmvpe, one note per syllable",
+               "notes": [{ "line": 0, "word": 1, "syllable": 0, "text": "ko", "start": 12.3, "end": 12.61, "pitch": 64, "confidence": 0.94, "velocity": 0.81 }] },
+    "piano": { "source": ["piano.wav"], "method": "transkun 2.0",
+               "notes": [{ "start": 0.7241, "end": 1.0312, "pitch": 69, "velocity": 0.55 }],
+               "pedals": [{ "pedal": "sustain", "start": 0.7, "end": 1.9 }] },
+    "bass": { "source": ["bass.wav"], "method": "tsumugi bass_v2", "notes": [] },
+    "drums": { "source": ["drums.wav"], "method": "adtof", "hits": [{ "time": 7.2731, "drum": "kick", "velocity": 0.88 }] },
+    "chords": { "source": ["mix.wav"], "method": "lv-chordia", "chords": [{ "start": 1.2539, "end": 3.1812, "root": 9, "quality": "m7", "bass": null, "confidence": 0.81 }] }
+  } }
+```
+
+- Times are seconds of the song. `pitch` is a MIDI key (60 = C4). `velocity` is 0 to 1. A part that was not transcribed is absent.
+- `line` is the `i` of the lyric line, `word` the index in the line, `syllable` the index in the word. Without lyrics these and `text` are absent. A syllable without a pitch has no note.
+- `confidence` is the share of the syllable whose measured pitch is within a semitone of `pitch`.
+- `pedal` is `sustain` or `soft`. `drum` is `kick`, `snare`, `tom`, `hat` or `cymbal` (a crash or a ride) with the method `adtof`, and `kick`, `snare`, `ghost`, `hat` or `crash` with `band levels`.
+- `chords` is there only after `--only chords`. `root` is a pitch class (0 = C), `quality` is empty for major, `bass` is the pitch class of the lowest note when that is not the root, else null. `confidence` is the model's probability for the root and triad. Stretches without a chord are left out.
+
+`generated/transcription.mid` has the same notes: a tempo track and a track per part (the chords as block chords), with the syllables as lyric events, the pedals as controllers 64 and 67, and the drums on channel 10 with General MIDI keys (ghost notes are soft snares). It starts at 0 s of the song. Its tempo map follows the beats and downbeats of `generated/timing.ai.json`, so the notes keep their times and line up with the bars of a DAW. Without beats it is at 120 BPM.
+
+`writeMidi(tracks, grid)` of `lyricsync/formats` writes such a file from any notes in seconds.
+
 ## Placed notes (`generated/notes.json`)
 
 `lyricsync notes <song>` writes this file. It lists every sung UST note that a placed clip plays, for the video.
@@ -272,6 +312,30 @@ For each singer with mapped lanes, the import writes the singer's calibration fi
 - Word and line bounds come from their syllables. Lines are sorted by start. `method` is `"ust"`.
 - The lead singer's file gets the sections of the map. The files of the other singers have no sections.
 - The import overwrites the calibration files of the singers with mapped lanes and does not touch other files. A failed check or a syllable without a placed note stops the import before it writes a file. `--dry` runs every check and writes nothing.
+
+## VSQ files (`lyricsync/formats`)
+
+`parseVsq(bytes)` reads a VOCALOID2 `.vsq` file. This is a MIDI file with the VOCALOID data as Shift_JIS text. `.vsqx` and `.vpr` are not supported.
+
+- `midi` is the parsed MIDI file, with the tempo map and the time signatures. `preMeasure` is the number of bars before bar 1.
+- Each of the `tracks` has a `name` and `notes`. A note has `tick`, `len`, `pitch`, `lyric`, `phonemes` and `dynamics`.
+- `tick` counts from the start of the file, and the pre-measure bars count. `midiTickToSeconds(vsq.midi, tick)` gives the seconds.
+
+## VSQ import (`lyricsync import vsq <song> --file <vsq>`)
+
+The import aligns the notes of one vocal track with `user_input/lyrics.txt` (Japanese romaji) and writes `user_input/lyrics.calibrated.json`. It needs no map file, no placements and no beat grid.
+
+| Option | Meaning |
+|---|---|
+| `--file` | The VSQ file. |
+| `--track <n>` | The vocal track, from 1. Default 1. |
+| `--offset <s>` | Seconds added to every time. A negative value needs the form `--offset=-0.5`. Default 0. |
+| `--dry` | Write nothing. |
+
+- A note that repeats the vowel of the syllable before it holds that syllable (`か あ` for `ka`). A long vowel can be sung as spelled or as spoken (`よ う` or `よ お` for `yo|u`).
+- A syllable without a note of its own (a closure, a long vowel) shares the note before it. The note is split evenly, and these syllables get `sylCalibrated: false`. Every other syllable that agrees with its note gets `true`.
+- The command lists each disagreement: a note with a different mora, a syllable without a note, and a note that is not in the lyrics (an ad-lib). A syllable with a different mora is not pinned. An ad-lib gets no syllable. Correct `lyrics.txt` and import again, or correct the lines in the editor.
+- The sections of the calibration file stay. The file that the import replaces goes to `backups/`.
 
 ## Subtitles (`lyricsync export subs <song> --out <dir>`)
 

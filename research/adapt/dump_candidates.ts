@@ -7,7 +7,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { applyPath, buildLineSkeleton, chainMarginals, lowerBound, mbrPath, type LineSkeleton } from '../../packages/lyricsync/src/engine/boundary_dp.ts';
-import { audioOnsets, boundaryGuide, clipLineOverlaps, eighthGrid, GUIDE_SCORING, GUIDED_DESIGN, joinLineEnds, lineEvents, pairTables, unaryRows, type GuidedDesign, type LineEvents } from '../../packages/lyricsync/src/engine/guided.ts';
+import { boundaryGuide, clipLineOverlaps, eighthGrid, GUIDE_SCORING, GUIDED_DESIGN, joinLineEnds, lineEvents, pairTables, unaryRows, type GuidedDesign, type LineEvents } from '../../packages/lyricsync/src/engine/guided.ts';
 import { fitLineExtents, prepareSolve } from '../../packages/lyricsync/src/engine/solve.ts';
 import { isConsensusLine, isRecord } from '../../packages/lyricsync/src/guards.ts';
 import type { ConsensusLine, SolveInput } from '../../packages/lyricsync/src/types.ts';
@@ -51,7 +51,6 @@ function solveAndDump(id: string, mode: 'anchored' | 'free', s: Omit<SolveInput,
   const D = design;
   const { consensus, linePins, ev } = prepareSolve(input);
   const eighths = eighthGrid(ev.events, D);
-  const audio = audioOnsets(input.evidence.audio, input.evidence.sampleRate, D);
   const lines: ConsensusLine[] = structuredClone(consensus);
   const order = linePins.map((_, i) => i).sort((a, b) => linePins[a]!.lineIndex - linePins[b]!.lineIndex);
   const pinnedEnd = new Map(linePins.flatMap((lp) => (lp.pins[lp.syllableCount] === undefined ? [] : [[lp.lineIndex, lp.pins[lp.syllableCount]!] as const])));
@@ -79,7 +78,7 @@ function solveAndDump(id: string, mode: 'anchored' | 'free', s: Omit<SolveInput,
         sk.cands[j] = kept.length > 0 ? kept : [lo];
       });
     }
-    const le = lineEvents(sk, eighths, audio, D);
+    const le = lineEvents(sk, eighths, D);
     const u = unaryRows(sk, le, lp.pins, guide, D);
     const pair = pairTables(sk, le, D);
     const m25 = chainMarginals(sk.cands, { u: u.map((r) => r.map((x) => x / D.mbrTemp)), pair: pair.map((r) => r.map((x) => x / D.mbrTemp)) });
@@ -142,10 +141,10 @@ function solveAndDump(id: string, mode: 'anchored' | 'free', s: Omit<SolveInput,
           u: urow[k]!, uRel: urow[k]! - umax, uRank: rank[k]!, m25: m25[j]![k]!, m1: m1[j]![k]!, guide: gs[k]! / GUIDE_SCORING.weight, guideRel: (gs[k]! - gmax) / GUIDE_SCORING.weight,
           nRmvpe: within(le.rmvpe, c, D.voteWindowSec), nHarmo: within(le.harmo, c, D.voteWindowSec), nSwift: within(e.swiftStarts, c, D.voteWindowSec),
           nEdge: within(le.edges, c, D.voteWindowSec), nEdge1: within(le.edges1, c, D.voteWindowSec), nBeat: within(beats, c, D.voteWindowSec),
-          nEighth: within(eighths, c, D.eighthWindowSec), nAudio: within(audio, c, D.voteWindowSec),
+          nEighth: within(eighths, c, D.eighthWindowSec),
           nRaw: raws.reduce((a, rb) => a + (rb !== null && Math.abs(rb[j]! - c) <= D.voteWindowSec ? 1 : 0), 0),
           dRmvpe: nearestSigned(le.rmvpe, c), dHarmo: nearestSigned(le.harmo, c), dSwift: nearestSigned(e.swiftStarts, c), dEdge: nearestSigned(le.edges, c),
-          dEdge1: nearestSigned(le.edges1, c), dBeat: nearestSigned(beats, c), dEighth: nearestSigned(eighths, c), dAudio: nearestSigned(audio, c),
+          dEdge1: nearestSigned(le.edges1, c), dBeat: nearestSigned(beats, c), dEighth: nearestSigned(eighths, c),
           dRaw0: r0 === undefined ? 0.25 : Math.max(-0.25, Math.min(0.25, r0 - c)), dRaw1: r1 === undefined ? 0.25 : Math.max(-0.25, Math.min(0.25, r1 - c)),
           dRmvpeEnd: nearestSigned(e.rmvpeEnds, c), dHarmoEnd: nearestSigned(e.harmoEnds, c),
           prior16: (c - sk.prior[j]!) / s16,

@@ -2,6 +2,8 @@
 // Splits a lyric word into the syllables that become the timing granularity of lyrics.json.
 //  - English: the syllable COUNT is the number of vowel phones of the word's dictionary pronunciation; the orthographic SPLIT uses
 //    vowel groups plus maximal-onset consonant placement ("loo|king", "de|spair"), the convention of the research annotations.
+//    Where the vowel letters do not add up to that count ("didn't", "crying", "rhythm", "business", "tv"), and for every "n't", the letters
+//    are aligned to the dictionary phones instead, which says where each vowel sound sits even when no letter spells it.
 //    It is a heuristic (46-57% exact on the annotated songs, count 100%): write a word with explicit syllables ("re|con|cil|i|a|tion") whenever the split matters.
 //  - Japanese: greedy longest-match morae against the dictionary (strict: every character must be covered).
 
@@ -102,6 +104,67 @@ function fitGroupCount(s: string, groups: VowelGroup[], target: number, word: st
   }
   return out;
 }
+
+/** Letters that commonly spell each consonant phone. Any vowel letter may spell any vowel phone. */
+const CONSONANT_LETTERS: Record<string, string> = {
+  b: 'b', ch: 'ct', d: 'd', dh: 't', dx: 'td', f: 'fpv', g: 'gx', hh: 'hwj', jh: 'jgd', k: 'ckqx', l: 'l', m: 'm', n: 'n', ng: 'n', p: 'p', r: 'r',
+  _r: 'r', s: 'scxz', sh: 'sct', t: 't', th: 't', v: 'vfw', w: 'wuo', y: 'yiuej', z: 'zsx', zh: 'sgzj',
+};
+/** Alignment costs: a phone spelled by the wrong letter; a phone no letter spells; a letter that spells no phone. */
+const MISSPELLED = 3;
+const UNWRITTEN = 2;
+function silentCost(s: string, i: number): number {
+  if (!/[a-z]/.test(s[i]!)) return 0;
+  return (i > 0 && s[i] === s[i - 1]) || 'hr'.includes(s[i]!) ? 0.5 : 1;
+}
+
+/**
+ * Where each vowel phone sits in the spelling, from the cheapest left-to-right alignment of letters to phones: the letters that spell it, or an
+ * empty group where it is only heard ("pris|m", between the s and the m).
+ */
+function alignedVowelGroups(s: string, phones: string[]): VowelGroup[] {
+  const n = s.length;
+  const m = phones.length;
+  const isVowelPhone = phones.map((p) => EN_VOWEL_PHONES[p] === true);
+  const spell = (i: number, j: number): number => {
+    const c = s[i]!;
+    if (isVowelPhone[j]) return 'aeiouy'.includes(c) ? 0 : Infinity;
+    return CONSONANT_LETTERS[phones[j]!]?.includes(c) ? 0 : MISSPELLED;
+  };
+  // cost[i][j]: the cheapest alignment of the letters from i with the phones from j.
+  const cost = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
+  const step = (i: number, j: number): [spelled: number, silent: number, unwritten: number] => [
+    i < n && j < m ? spell(i, j) + cost[i + 1]![j + 1]! : Infinity,
+    i < n ? silentCost(s, i) + cost[i + 1]![j]! : Infinity,
+    j < m ? UNWRITTEN + cost[i]![j + 1]! : Infinity,
+  ];
+  for (let i = n; i >= 0; i--) for (let j = m; j >= 0; j--) if (i < n || j < m) cost[i]![j] = Math.min(...step(i, j));
+  const groups: VowelGroup[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < n || j < m) {
+    const [spelled, silent] = step(i, j);
+    if (spelled === cost[i]![j]) {
+      if (isVowelPhone[j]) groups.push({ start: i, end: i + 1 });
+      i++;
+      j++;
+    } else if (silent === cost[i]![j]) i++;
+    else {
+      if (isVowelPhone[j]) groups.push({ start: i, end: i });
+      j++;
+    }
+  }
+  // Silent vowel letters next to a spelled vowel belong to it ("doe|sn't").
+  groups.forEach((g, k) => {
+    if (g.end === g.start) return;
+    const limit = groups[k + 1]?.start ?? n;
+    while (g.end < limit && isVowelLetter(s, g.end)) g.end++;
+    const floor = groups[k - 1]?.end ?? 0;
+    while (g.start > floor && isVowelLetter(s, g.start - 1)) g.start--;
+  });
+  return groups;
+}
+
 function splitWordPunctuation(word: string): { lead: string; core: string; trail: string } {
   let start = 0;
   while (start < word.length && !/[A-Za-z']/.test(word[start]!)) start++;
@@ -118,18 +181,34 @@ function splitWordPunctuation(word: string): { lead: string; core: string; trail
 }
 
 
-/** Splits an English word into `vowelPhones.length` syllables. `vowelPhones` are the dictionary vowel phones in order. */
-export function syllabifyEnglish(word: string, vowelPhones: string[]): string[] {
+/**
+ * Splits an English word into `vowelPhones.length` syllables. `vowelPhones` are the dictionary vowel phones in order; `phones` is the whole
+ * pronunciation, needed for words whose vowel letters do not match their vowel sounds (they throw without it).
+ */
+export function syllabifyEnglish(word: string, vowelPhones: string[], phones?: string[]): string[] {
   const { lead, core, trail } = splitWordPunctuation(word);
   const n = vowelPhones.length;
   if (n <= 1 || core.length === 0) return [word];
   const s = core.toLowerCase();
-  const groups = fitGroupCount(s, vowelGroups(s), n, word);
+  // Every syllable needs a letter of its own.
+  const canAlign = phones !== undefined && s.length >= n;
+  let groups: VowelGroup[];
+  if (canAlign && s.endsWith("n't")) groups = alignedVowelGroups(s, phones);
+  else {
+    try {
+      groups = fitGroupCount(s, vowelGroups(s), n, word);
+    } catch (e) {
+      if (!canAlign) throw e;
+      groups = alignedVowelGroups(s, phones);
+    }
+  }
   const cuts: number[] = [];
   for (let k = 0; k + 1 < groups.length; k++) {
     const g = groups[k]!;
     const next = groups[k + 1]!;
-    cuts.push(boundaryInRun(s, g.end, next.start, s.slice(next.start, next.end), next.end));
+    const cut = boundaryInRun(s, g.end, next.start, s.slice(next.start, next.end), next.end);
+    // Vowels no letter spells can fall on the same spot ("tv"): keep at least one letter in every syllable.
+    cuts.push(Math.min(Math.max(cut, (cuts[k - 1] ?? 0) + 1), s.length - (groups.length - 1 - k)));
   }
   const parts: string[] = [];
   let from = 0;
@@ -185,5 +264,5 @@ export function resolveSyllables(word: Pick<LyricWord, 'w' | 'phones'>, explicit
     return explicit;
   }
   if (language === 'ja') return syllabifyJapanese(word.w);
-  return syllabifyEnglish(word.w, phones.filter((p) => EN_VOWEL_PHONES[p]));
+  return syllabifyEnglish(word.w, phones.filter((p) => EN_VOWEL_PHONES[p]), phones);
 }

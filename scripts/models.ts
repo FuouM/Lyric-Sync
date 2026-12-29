@@ -8,7 +8,7 @@
 //                                                rewrites models.json's hashes and sizes; upload <out dir>/* to the release `tag`.
 // models.json: { repo: "owner/name" | null, tag, files: [{ path, asset, sha256, size, url? }] }; `repo` is the GitHub repository hosting
 // the release (null until it exists: then only --from works). A file with a `url` is downloaded from there instead (a model another
-// project releases, e.g. Mecari's); `pack` leaves such files out. An `optional` file (the Japanese-text converter's Mecari build)
+// project releases, e.g. Mecari's); `pack` leaves such files out. An `optional` file (the Japanese-text converter's Mecari build, the note models of `lyricsync transcribe`)
 // is skipped with a warning when it cannot be downloaded or is missing, since lyricsync's pipeline runs without it.
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';

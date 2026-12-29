@@ -19,7 +19,6 @@ const OFF: Record<string, Partial<GuidedDesign>> = {
   aligner: { alignerVote: 0 },
   beat: { beatVote: 0 },
   eighth: { eighthVote: 0 },
-  audio: { audioVote: 0 },
   prior: { priorWeight: 0 },
   duration: { durationWeight: 0 },
   phase: { phaseWeight: 0 },
@@ -29,7 +28,6 @@ const OFF: Record<string, Partial<GuidedDesign>> = {
   rest: { restMinSec: 0 },
   beatSnap: { beatSnapSec: 0 },
   joinEnds: { joinGapSec: 0 },
-  lineEdgeVotes: { lineEdgeVoteScale: 0 },
 };
 
 const mode = process.argv[2];

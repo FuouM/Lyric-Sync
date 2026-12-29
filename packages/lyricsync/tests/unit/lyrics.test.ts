@@ -1,7 +1,7 @@
 // packages/lyricsync/tests/unit/lyrics.test.ts
 import { describe, expect, test } from 'bun:test';
 import { lintLyricsText, lyricsSectionOutline, parseLyricsJson, parseLyricsText } from '../../src/lyrics/parse.ts';
-import { syllabifyEnglish, syllabifyJapanese } from '../../src/lyrics/syllabify.ts';
+import { resolveSyllables, syllabifyEnglish, syllabifyJapanese } from '../../src/lyrics/syllabify.ts';
 import { dictionaryG2P } from '../../src/lyrics/dictionary.ts';
 
 describe('syllabifyEnglish', () => {
@@ -31,6 +31,16 @@ describe('syllabifyEnglish', () => {
 
   test('keeps surrounding punctuation on the first and last syllable', () => {
     expect(syllabifyEnglish('(moment)', ['ow', 'ah'])).toEqual(['(mo', 'ment)']);
+  });
+
+  test('splits words whose vowel sounds have no vowel letters of their own, by the dictionary pronunciation', () => {
+    const split = (w: string): string => resolveSyllables({ w }, null, 'en').join('|');
+    const words = ["didn't", "isn't", "couldn't", "doesn't", "haven't", 'crying', 'dying', 'prism', 'rhythm', 'business', 'mccormack', 'tv', '(Trying,)'];
+    expect(words.map(split)).toEqual(['di|dn\'t', 'i|sn\'t', 'coul|dn\'t', 'doe|sn\'t', 'ha|ven\'t', 'cry|ing', 'dy|ing', 'pri|sm', 'rhy|thm', 'busi|ness', 'mc|cor|mack', 't|v', '(Try|ing,)']);
+  });
+
+  test('a word with fewer letters than syllables still has to be split by hand', () => {
+    expect(() => resolveSyllables({ w: 'bmw' }, null, 'en')).toThrow(/explicit syllables/);
   });
 
   test('refuses an impossible syllable count instead of guessing', () => {

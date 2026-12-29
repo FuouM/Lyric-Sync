@@ -11,7 +11,7 @@ import type {
 import type { InferenceDevice } from 'beatsync';
 import { loadAudioFile } from '../audio/audio.ts';
 import { extractBoundaryEvidence } from './boundary.ts';
-import { HubertAligner } from './hubert.ts';
+import { HubertAligner, HubertEncoder } from './hubert.ts';
 import { createNucleusResolver } from './nucleus.ts';
 import { runHarmoF0, runRmvpe, runSwiftF0 } from './pitch.ts';
 import { loadEvidence, saveEvidence } from './store.ts';
@@ -46,7 +46,8 @@ export async function extractEvidence(opts: ExtractOptions): Promise<SongEvidenc
   const harmoNotes = await runHarmoF0(audio, 44100, device);
 
   say('Extracting base HuBERT posteriors, edges and breaths...');
-  const baseAligner = new HubertAligner('base', device);
+  const hubert = new HubertEncoder(device);
+  const baseAligner = new HubertAligner('base', device, hubert);
   const posteriors = await baseAligner.extractPosteriorgram(audio);
   const basePriors = await baseAligner.extractAcousticPriors(audio);
 
@@ -54,7 +55,7 @@ export async function extractEvidence(opts: ExtractOptions): Promise<SongEvidenc
   const fullBase = await baseAligner.alignFullSong(audio, opts.definition);
 
   say('Extracting combined HuBERT edges...');
-  const combinedAligner = new HubertAligner('combined', device);
+  const combinedAligner = new HubertAligner('combined', device, hubert);
   const combinedPriors = await combinedAligner.extractAcousticPriors(audio);
 
   let fullCombined: ConsensusLine[] | null = null;
@@ -99,10 +100,11 @@ export async function alignAnchoredLines(
   onProgress?: (m: string) => void,
   device: InferenceDevice = 'gpu'
 ): Promise<Record<number, SlicedAlignment>> {
-  const baseAligner = new HubertAligner('base', device);
+  const hubert = new HubertEncoder(device);
+  const baseAligner = new HubertAligner('base', device, hubert);
   let combinedAligner: HubertAligner | null = null;
   if (definition.language === 'en') {
-    combinedAligner = new HubertAligner('combined', device);
+    combinedAligner = new HubertAligner('combined', device, hubert);
   }
 
   const results: Record<number, SlicedAlignment> = {};

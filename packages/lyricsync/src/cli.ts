@@ -16,7 +16,12 @@ import { SUB_FORMATS, type SubFormat } from './formats/subs.ts';
 import { retimeSong } from './retime.ts';
 import { exportSubs } from './subs-song.ts';
 import { songMidiNotes } from './midi-song.ts';
+import { backupSongFiles } from './song-backups.ts';
+import { formatVsqIssue, songVsqImport } from './vsq-import.ts';
 import { writeFixedGrid } from './grid-song.ts';
+import { DRUM_METHODS, PART_NAMES, transcribe, transcribeSong, writeTranscription, type DrumMethod, type PartFiles, type PartName } from './transcribe/index.ts';
+import { formatSheet, songSheet } from './sheet/index.ts';
+import { readTimedLyrics, type Transcription } from './song-folder.ts';
 
 const HELP = `lyricsync - singing-voice lyrics timing (vocal stem + lyrics -> word/syllable lyrics.json)
 
@@ -47,6 +52,9 @@ Commands
                  song beat grid (generated/timing.ai.json), with its singer (user_input/singers.json).
   import ust <song>  Write the singers' calibration files from the placed UST notes and user_input/ust.map.json. Every map
                  check runs first; a failure names the lane, the lyric line and the UST note.   [--dry: check, write nothing] [--singer <id,...>]
+  import vsq <song>  Write user_input/lyrics.calibrated.json from the notes of a VOCALOID2 file, aligned with user_input/lyrics.txt (romaji).
+                 --file <vsq> (required)   [--track <n>: vocal track, default 1] [--offset <s>: added to every time] [--dry: write nothing]
+                 Lists every note and syllable that do not agree. The file it replaces goes to backups/.
   train <manifest.json>  (developers) Fit anchored + free DP weights on annotated songs: --out-dir <dir> [--held-out-dir <dir>]
                  [--epochs 3] [--lr 0.1] [--l2 0.2] [--tau-ms 4]. See docs/training.md.
   export subs <song>  Write subtitle files from the calibration files (a line at a time, a syllable lit at a time, as in the pve player).
@@ -56,9 +64,21 @@ Commands
                  syllables). Pins, text and flags stay. generated/ and the cache stay.   [--singer <id> | --all]  (default: the lead)
   grid <song>    Write generated/timing.ai.json for a song with "grid: fixed" in user_input/prompt.yaml: a constant tempo (nearest_bpm), bar 1 at
                  first_downbeat_s (default 0), every beat to the end of the mix. No models. Other songs get their beats from the editor or the wizard.
+                 [--time-signatures <mid|vsq>: first copy the time signatures of this file to time_signatures in prompt.yaml; default 4/4]
   midi <song>    Write the notes of a MIDI file on the song beat grid (generated/timing.ai.json) as JSON: track, channel, program, drum role,
                  pitch, velocity, beat, start, end. --file <mid> --out <file> (required)   [--offset-beats <n>: song beats added to every MIDI beat]
                  [--bpm <n>: time = beat * 60 / n instead of the beat grid]   [--encoding <label>: text encoding of track names, e.g. gbk]
+  transcribe <song>  Write the notes of the song's stems (files.stems of user_input/prompt.yaml: vocal, piano, bass, drums) to
+                 generated/transcription.json and generated/transcription.mid. The vocal gets one note per syllable of the calibrated lyrics.
+                 [--only <vocal,piano,bass,drums,chords>: the other parts in the file stay. "chords" hears the chords in the whole mix (files.song),
+                 guitars and synths too; it is read only when it is named here, and sheet then prints these chords]
+                 [--drum-method adtof|bands: adtof (default) is the more accurate, with non-commercial weights; bands uses no model]
+  transcribe --out <dir>  The same for loose files: --vocal, --piano, --bass, --drums, --chords <audio> (at least one; --chords takes the mix)
+                 [--lyrics <lyrics.json with timed syllables>, for the vocal] [--beats <beats.json>: bars and tempo of the MIDI file]
+  sheet <song>   Print the song as text, a line per bar: chords, vocal notes and lyric, piano, bass, drums and loudness. Reads generated/
+                 (transcription.json, timing.ai.json, features.json) and the lead's timed lyrics. For readers that cannot hear the song.
+                 [--bars <a-b>: only these bars] [--no-fold: print repeated bars in full] [--out <file>: write it there instead]
+                 [--no-heard-chords: work the chords out from the piano and bass notes, also when "transcribe --only chords" heard them]
   version
 
 Global options: --json (machine-readable stdout), --device gpu|cpu (where prepare/solve run the models; default gpu, which uses
@@ -98,6 +118,16 @@ function beatSource(values: { mix?: string; beats?: string; bpm?: string; 'first
   if (values.bpm === undefined) throw new UsageError("--mix needs --bpm <n>: the song's approximate tempo (a tight prior: beats are tracked within about +/-12% of it).");
   const firstDownbeat = values['first-downbeat'] === undefined ? undefined : num(values['first-downbeat'], '--first-downbeat');
   return { kind: 'mix', path: path.resolve(values.mix!), targetBpm: num(values.bpm, '--bpm'), firstDownbeat };
+}
+
+/** The beats and downbeats of a JSON file as "beatsync" prints it. */
+function loadBeatGrid(file: string): { beats: number[]; downbeats: number[] } {
+  const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { beats?: unknown; downbeats?: unknown };
+  const list = (v: unknown, name: string): number[] => {
+    if (!Array.isArray(v) || !v.every((t) => typeof t === 'number')) throw new Error(`${file} needs ${name}[] in seconds.`);
+    return v;
+  };
+  return { beats: list(raw.beats, 'beats'), downbeats: list(raw.downbeats ?? [], 'downbeats') };
 }
 
 function language(value: string | undefined): Language {
@@ -173,7 +203,19 @@ async function main(argv: string[]): Promise<number> {
       by: { type: 'string' },
       file: { type: 'string' },
       'offset-beats': { type: 'string' },
+      offset: { type: 'string' },
+      track: { type: 'string' },
+      'time-signatures': { type: 'string' },
       encoding: { type: 'string' },
+      piano: { type: 'string' },
+      bass: { type: 'string' },
+      drums: { type: 'string' },
+      chords: { type: 'string' },
+      'drum-method': { type: 'string' },
+      only: { type: 'string' },
+      bars: { type: 'string' },
+      'no-fold': { type: 'boolean' },
+      'no-heard-chords': { type: 'boolean' },
     },
   });
   if (values.help) {
@@ -183,7 +225,7 @@ async function main(argv: string[]): Promise<number> {
   const json = values.json === true;
   if (values.device !== undefined && values.device !== 'gpu' && values.device !== 'cpu') throw new UsageError('--device must be gpu or cpu.');
   const device = values.device ?? 'gpu';
-  const dir = positionals[0];
+  const dir = positionals[0] ?? (command === 'transcribe' && values.out !== undefined ? values.out : undefined);
   if (dir === undefined) throw new UsageError(`"${command}" needs a workspace directory.`);
   const say = (m: string): void => void process.stderr.write(`${m}\n`);
   const emit = (data: unknown, text: string): void => void process.stdout.write(json ? `${JSON.stringify(data, null, 2)}\n` : `${text}\n`);
@@ -253,10 +295,11 @@ async function main(argv: string[]): Promise<number> {
     }
     case 'grid': {
       const song = songFolder(dir);
-      const { file, doc } = await writeFixedGrid(song);
+      const midiFile = values['time-signatures'];
+      const { file, doc, timeSignatures } = await writeFixedGrid(song, midiFile === undefined ? undefined : path.resolve(midiFile));
       emit(
-        { out: file, bpm: doc.bpm, beats: doc.beats.length, bars: doc.downbeats.length, duration: doc.duration },
-        `Wrote ${file}: ${doc.beats.length} beats, ${doc.downbeats.length} downbeats, ${doc.bpm} BPM, ${doc.duration} s.`,
+        { out: file, bpm: doc.bpm, beats: doc.beats.length, bars: doc.downbeats.length, duration: doc.duration, timeSignatures },
+        `Wrote ${file}: ${doc.beats.length} beats, ${doc.downbeats.length} downbeats, ${doc.bpm} BPM, ${doc.duration} s.${timeSignatures.length ? ` Meter: 4/4${timeSignatures.map((c) => `, ${c.beats}/4 from bar ${c.bar}`).join('')}.` : ''}`,
       );
       return 0;
     }
@@ -276,6 +319,51 @@ async function main(argv: string[]): Promise<number> {
         { out, notes: doc.notes.length, dropped: doc.dropped, tracks: doc.tracks },
         `Wrote ${out}: ${doc.notes.length} notes, ${doc.dropped} dropped (before beat 0 or after the song end).\n${doc.tracks.map((t) => `  ${t.track} "${t.name}" ch ${t.channels.join(',') || '-'}: ${t.notes} notes${t.programs.length ? ` (${t.programs.map((p) => p.name).join(', ')})` : ''}`).join('\n')}`,
       );
+      return 0;
+    }
+    case 'transcribe': {
+      const summary = (doc: Transcription): Array<{ part: string; notes: number }> => Object.entries(doc.parts).map(([part, p]) => ({ part, notes: ('hits' in p ? p.hits : 'chords' in p ? p.chords : p.notes).length }));
+      const lines = (doc: Transcription): string => summary(doc).map((p) => `\n  ${p.part}: ${p.notes} ${p.part === 'drums' ? 'hits' : p.part === 'chords' ? 'chords' : 'notes'}`).join('');
+      const drumMethod = values['drum-method'] as DrumMethod | undefined;
+      if (drumMethod !== undefined && !DRUM_METHODS.includes(drumMethod)) throw new UsageError(`--drum-method must be ${DRUM_METHODS.join(' or ')}, got "${drumMethod}".`);
+      if (positionals[0] === undefined) {
+        const files: PartFiles = Object.fromEntries(PART_NAMES.flatMap((p) => (values[p] === undefined ? [] : [[p, [path.resolve(values[p])]]])));
+        if (Object.keys(files).length === 0) throw new UsageError('transcribe --out <dir> needs at least one of --vocal, --piano, --bass, --drums and --chords.');
+        const beats = values.beats === undefined ? null : loadBeatGrid(path.resolve(values.beats));
+        const lyrics = values.lyrics === undefined ? null : readTimedLyrics(path.resolve(values.lyrics));
+        const doc = await transcribe(files, { device, onProgress: say, lyrics, drumMethod });
+        const [out, midi] = [path.join(path.resolve(dir), 'transcription.json'), path.join(path.resolve(dir), 'transcription.mid')];
+        writeTranscription(out, midi, doc, beats);
+        emit({ out, midi, parts: summary(doc) }, `Wrote ${out} and ${path.basename(midi)}:${lines(doc)}`);
+        return 0;
+      }
+      if (values.out !== undefined || PART_NAMES.some((p) => values[p] !== undefined)) throw new UsageError('transcribe <song> reads the stems of prompt.yaml and writes to generated/. For loose files leave out the song folder and give --out <dir>.');
+      const song = songFolder(dir);
+      const only = values.only?.split(',').map((p) => p.trim());
+      for (const p of only ?? []) if (!(PART_NAMES as readonly string[]).includes(p)) throw new UsageError(`--only takes ${PART_NAMES.join(', ')}, got "${p}".`);
+      const r = await transcribeSong(song, { device, onProgress: say, only: only as PartName[] | undefined, drumMethod });
+      emit(
+        { out: r.jsonFile, midi: r.midiFile, transcribed: r.done, withoutStem: r.missing, parts: summary(r.doc) },
+        `Wrote ${r.jsonFile} and ${path.basename(r.midiFile)}:${lines(r.doc)}${r.missing.length ? `\nNo stem in prompt.yaml for: ${r.missing.join(', ')}.` : ''}`,
+      );
+      return 0;
+    }
+    case 'sheet': {
+      const song = songFolder(dir);
+      const m = /^(\d+)(?:-(\d+))?$/.exec(values.bars ?? '0');
+      if (!m) throw new UsageError(`--bars must look like 9-16 or 9, got "${values.bars}".`);
+      const bars = values.bars === undefined ? undefined : { from: Number(m[1]), to: Number(m[2] ?? m[1]) };
+      const sheet = songSheet(song, { heardChords: values['no-heard-chords'] !== true });
+      if (bars && !sheet.bars.some((b) => b.bar >= bars.from && b.bar <= bars.to)) throw new UsageError(`--bars ${values.bars}: the song has bars ${sheet.bars[0]!.bar} to ${sheet.bars.at(-1)!.bar}.`);
+      const text = formatSheet(sheet, { bars, fold: values['no-fold'] !== true });
+      if (values.out === undefined) {
+        process.stdout.write(json ? `${JSON.stringify(bars ? { ...sheet, bars: sheet.bars.filter((b) => b.bar >= bars.from && b.bar <= bars.to) } : sheet, null, 2)}\n` : text);
+        return 0;
+      }
+      const out = path.resolve(values.out);
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.writeFileSync(out, text, 'utf8');
+      emit({ out, bars: sheet.bars.length, warnings: sheet.warnings }, `Wrote ${out}: ${sheet.bars.length} bars.${sheet.warnings.map((w) => `\n  ${w}`).join('')}`);
       return 0;
     }
     case 'retime': {
@@ -307,9 +395,28 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case 'import': {
-      if (dir !== 'ust') throw new UsageError(`Unknown import format "${dir}": only "ust" is supported.`);
+      if (dir !== 'ust' && dir !== 'vsq') throw new UsageError(`Unknown import format "${dir}": "ust" and "vsq" are supported.`);
       const song = songFolder(positionals[1]);
       const dry = values.dry === true;
+      if (dir === 'vsq') {
+        if (values.file === undefined) throw new UsageError('import vsq needs --file <vsq>.');
+        const { doc, issues, track } = songVsqImport(song, path.resolve(values.file), {
+          track: values.track === undefined ? undefined : num(values.track, '--track'),
+          offset: values.offset === undefined ? undefined : num(values.offset, '--offset'),
+        });
+        const file = 'user_input/lyrics.calibrated.json';
+        if (!dry) {
+          backupSongFiles(song, [file], 'import-vsq');
+          writeJson(path.join(song, file), doc);
+        }
+        const flags = doc.lines.flatMap((l) => l.words.flatMap((w) => w.sylCalibrated ?? []));
+        const pinned = flags.filter(Boolean).length;
+        emit(
+          { dry, file, track, lines: doc.lines.length, syllables: flags.length, pinned, issues },
+          `${dry ? 'Would write' : 'Wrote'} ${file} from track "${track}": ${doc.lines.length} lines, ${flags.length} syllables (${pinned} pinned). ${issues.length} to review.${issues.map((i) => `\n  ${formatVsqIssue(i)}`).join('')}`,
+        );
+        return 0;
+      }
       const allFiles = songUstImport(song);
       const singers = values.singer ? values.singer.split(',').map((s) => s.trim()) : undefined;
       const files = singers ? allFiles.filter((f) => singers.includes(f.singer)) : allFiles;

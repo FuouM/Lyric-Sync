@@ -5,8 +5,10 @@
 import type { BoundaryModelEvidence, LineReview, SolveInput, SolveOutput } from '../types.ts';
 import { applyPath, buildLineSkeleton, chainMarginals, lowerBound, mbrPath, MIN_SYL_SEC, viterbiChain, type EvidenceEvents, type LineSkeleton } from './boundary_dp.ts';
 import type { ConsensusLine } from './consensus.ts';
-import type { LinePins } from './pins.ts';
+import { pinLineBoundaries, type LinePins } from './pins.ts';
 import { fitLineExtents, marginalError, prepareSolve, reviewLine } from './solve.ts';
+import { globalBoundaryTimes } from './global_align.ts';
+import { getBoundaryTimes, rescueLinesWithNeuralAlign, writeBoundaryTimes } from './neural_align.ts';
 
 /** A trained model's say about one line's boundaries. Boundary j is the start of syllable j (end of j-1); pinned boundaries are never asked. */
 export interface BoundaryGuide {
@@ -109,8 +111,6 @@ export const GUIDED_DESIGN = {
   /** Votes per source: what one source's agreement with a candidate is worth. */
   rmvpeVote: 1,
   harmoVote: 1,
-  /** Swift-F0 note starts do not vote: with the boundary model they cost accuracy (scripts/gtsinger/ablate_guided.ts). */
-  swiftVote: 0,
   edgeVote: 3,
   /** The second (combined-model) phoneme-boundary edge set votes too: edge1Vote on lines whose first and last boundary are pinned (anchors
    *  fix the line's extent), edge1FreeVote on the others (where it costs accuracy). */
@@ -145,37 +145,30 @@ export const GUIDED_DESIGN = {
   joinGapSec: 0.4,
   /** A voice stop (pitch notes) at least this long before the next line is a rest: the line ends there (see joinLineEnds). 0 = off. */
   restMinSec: 1,
-  /** The line's first and last boundary vote like interior ones, times this. */
-  lineEdgeVoteScale: 1,
   durationWeight: 1.5,
   /** Score lost per sixteenth note that a syllable's duration is off a whole number of sixteenths. */
   phaseWeight: 1.6,
-  /** Scale of the 16th-phase duration penalty for syllables inside a multi-syllable word relative to whole words. */
-  innerPhaseScale: 0.5,
   /** A pitch-note start inside a syllable (further than this from both its edges) is a note the syllable does not explain: score lost per start, capped. */
   insideMarginSec: 0.03,
   insideWeight: 1,
   insideCap: 3,
-  /** The aligner's phone posteriors: a syllable gains nucleusWeight times the mean posterior of its own vowel inside it, and loses silenceWeight times that of silence. */
+  /** The aligner's phone posteriors: a syllable gains nucleusWeight times the mean posterior of its own vowel inside it. */
   nucleusWeight: 12,
-  silenceWeight: 0,
-  /** Audio onset voter (see simple.ts). 0 = off. */
-  audioVote: 0,
-  audioRiseDb: 5,
-  audioLagSec: 0.011,
-  /** Decoding: each line takes the path with the least expected absolute error under the chain's posterior, its scores divided by this
-   *  temperature (see docs/guided.md); 0 = the single best path (Viterbi). */
-  mbrTemp: 0.25,
+  /** Decoding: 0 = the single best path (Viterbi, fastest and most accurate across the 9-song benchmark); > 0 = minimum-expected-error path at that temperature. */
+  mbrTemp: 0,
+  /** 1 = the estimate the candidates are searched around comes from the whole-song aligner (global_align.ts) instead of the consensus of the two
+   *  forced aligners, which it takes as opinions. Measured on English only, so it is off for other languages. */
+  globalPrior: 0,
 } as const;
 
 /** The constants of one solve: GUIDED_DESIGN with any overrides (research sweeps). */
 export type GuidedDesign = Record<keyof typeof GUIDED_DESIGN, number>;
 
 /** Language-specific overrides derived from the 9-song ablation study (EN uses combined-model edges in free mode; JA trusts the boundary model
- *  more than generic HuBERT edge/HarmoF0 voters). */
+ *  more than generic HuBERT edge/HarmoF0 voters). globalPrior and its priorWeight come from the English pop benchmark in docs/guided.md. */
 export const GUIDED_DESIGN_BY_LANG: Record<'en' | 'ja', Partial<GuidedDesign>> = {
-  en: { edge1FreeVote: 2, audioVote: 0 },
-  ja: { harmoVote: 0, edgeVote: 1.5, edge1Vote: 0, audioVote: 0 },
+  en: { edge1FreeVote: 2, globalPrior: 1, priorWeight: 1 },
+  ja: { harmoVote: 0, edgeVote: 1.5, edge1Vote: 0 },
 };
 
 const GUIDE_SCALE_BY_LANG: Record<'en' | 'ja', number> = {
@@ -198,7 +191,6 @@ export interface LineEvents {
   edges: number[];
   edges1: number[];
   eighths: number[];
-  audio: number[];
   raws: Array<number[] | null>;
 }
 
@@ -227,34 +219,7 @@ export function eighthGrid(e: EvidenceEvents, D: GuidedDesign): number[] {
   return grid.map((g) => g + lag);
 }
 
-export function audioOnsets(audio: Float32Array, sampleRate: number, D: GuidedDesign): number[] {
-  const hop = Math.round(sampleRate * 0.01);
-  const win = Math.round(sampleRate * 0.025);
-  const n = Math.floor((audio.length - win) / hop);
-  if (n <= 6) return [];
-  const totalLen = n * hop + win;
-  const pref = new Float64Array(totalLen + 1);
-  for (let i = 1; i < totalLen; i++) {
-    const v = audio[i]! - 0.97 * audio[i - 1]!;
-    pref[i + 1] = pref[i]! + v * v;
-  }
-  const db = new Float64Array(n);
-  const invWin = 1 / win;
-  for (let f = 0; f < n; f++) {
-    const base = f * hop;
-    const e = pref[base + win]! - pref[base + 1]!;
-    db[f] = 10 * Math.log10(e * invWin + 1e-9);
-  }
-  const rise = (f: number): number => (db[f]! + db[f + 1]! + db[f + 2]!) / 3 - (db[f - 1]! + db[f - 2]! + db[f - 3]!) / 3;
-  const out: number[] = [];
-  for (let f = 3; f < n - 3; f++) {
-    const r = rise(f);
-    if (r >= D.audioRiseDb && r >= rise(f - 1) && r > rise(f + 1)) out.push(f * 0.01 + 0.0125 + D.audioLagSec);
-  }
-  return out;
-}
-
-export function lineEvents(sk: LineSkeleton, eighths: number[], audio: number[], D: GuidedDesign): LineEvents {
+export function lineEvents(sk: LineSkeleton, eighths: number[], D: GuidedDesign): LineEvents {
   const e = sk.ev.events;
   return {
     rmvpe: shifted(e.rmvpeStarts, D.rmvpeLagSec),
@@ -262,7 +227,6 @@ export function lineEvents(sk: LineSkeleton, eighths: number[], audio: number[],
     edges: e.edgePeaks[0]!.t.filter((_, i) => e.edgePeaks[0]!.p[i]! >= D.edgeMinProb),
     edges1: e.edgePeaks[1] ? e.edgePeaks[1].t.filter((_, i) => e.edgePeaks[1]!.p[i]! >= D.edgeMinProb) : [],
     eighths,
-    audio,
     raws: sk.ev.rawBoundarySets(sk.lineIdx, sk.cands.length - 1),
   };
 }
@@ -282,7 +246,7 @@ export function unaryRows(sk: LineSkeleton, le: LineEvents, pins: Array<number |
   const { prior, s16 } = sk;
   const e = sk.ev.events;
   const m = sk.cands.length - 1;
-  const { rmvpe, harmo, edges, edges1, eighths, audio, raws } = le;
+  const { rmvpe, harmo, edges, edges1, eighths, raws } = le;
   const near = (events: number[], c: number): number => (hasWithin(events, c, D.voteWindowSec) ? 1 : 0);
   const pinnedLine = pins[0] !== undefined && pins[m] !== undefined;
   return sk.cands.map((cands, j) => {
@@ -290,11 +254,10 @@ export function unaryRows(sk: LineSkeleton, le: LineEvents, pins: Array<number |
     const outer = j === 0 || j === m;
     const row = Float64Array.from(cands, (c) => {
       let votes =
-        D.rmvpeVote * near(rmvpe, c) + D.harmoVote * near(harmo, c) + D.swiftVote * near(e.swiftStarts, c) + D.edgeVote * near(edges, c) +
+        D.rmvpeVote * near(rmvpe, c) + D.harmoVote * near(harmo, c) + D.edgeVote * near(edges, c) +
         (pinnedLine ? D.edge1Vote : D.edge1FreeVote) * near(edges1, c) + D.beatVote * near(e.beats, c) + D.eighthVote * (hasWithin(eighths, c, D.eighthWindowSec) ? 1 : 0);
-      if (D.audioVote > 0 && near(audio, c) === 1 && near(rmvpe, c) === 0 && near(harmo, c) === 0 && (hasWithin(rmvpe, c + 0.065, 0.045) || hasWithin(harmo, c + 0.065, 0.045))) votes += D.audioVote;
       for (const rb of raws) if (rb !== null && Math.abs(rb[j]! - c) <= D.voteWindowSec) votes += D.alignerVote;
-      if (outer) return D.lineEdgeVoteScale * votes - sixteenths(c);
+      if (outer) return votes - sixteenths(c);
       return votes - D.priorWeight * Math.min(sixteenths(c), D.priorCapSixteenths);
     });
     if (guide !== null && pins[j] === undefined) {
@@ -339,16 +302,12 @@ function pruneCandidates(sk: LineSkeleton, u: Float64Array[], pins: Array<number
 export function pairTables(sk: LineSkeleton, le: LineEvents, D: GuidedDesign): Float64Array[] {
   const meanDur = Math.max(sk.meanDur, 1e-3);
   const minSyl = Math.min(D.minSylSec, Math.max(0.035, 0.45 * meanDur));
-  const useInlineNuc = D.silenceWeight === 0;
   const tables: Float64Array[] = [];
   for (let j = 1; j < sk.cands.length; j++) {
     const A = sk.cands[j - 1]!;
     const B = sk.cands[j]!;
-    const isWord = sk.kinds[j - 1] !== 'in' && sk.kinds[j] !== 'in';
-    const phaseScale = isWord ? 1 : D.innerPhaseScale;
     const invS16 = 1 / sk.s16[j]!;
-    const nucleus = sk.sylRefs[j - 1]!.nucleus;
-    const nucPref = useInlineNuc ? sk.ev.nucleusPrefix(nucleus) : null;
+    const nucPref = sk.ev.nucleusPrefix(sk.sylRefs[j - 1]!.nucleus);
     const table = new Float64Array(A.length * B.length).fill(-Infinity);
     if (A.length === 1 && B.length === 1) {
       const dur = B[0]! - A[0]!;
@@ -386,20 +345,13 @@ export function pairTables(sk: LineSkeleton, le: LineEvents, D: GuidedDesign): F
         const hi = b - D.insideMarginSec;
         const inside = hi > lo ? Math.min(D.insideCap, rmvpeHi[k]! - rLo + harmoHi[k]! - hLo) : 0;
         const sixteenths = dur * invS16;
-        const phasePenalty = phaseScale * Math.abs(sixteenths - Math.round(sixteenths));
-        let phoneScore: number;
-        if (useInlineNuc) {
-          if (nucPref !== null) {
-            const margin = dur > 0.12 ? 0.03 : 0;
-            const fa = Math.max(0, Math.min(nucPref.frames, Math.round((a + margin) * 100)));
-            const fb = Math.max(0, Math.min(nucPref.frames, Math.round((b - margin) * 100)));
-            phoneScore = fb > fa ? D.nucleusWeight * ((nucPref.prefix[fb]! - nucPref.prefix[fa]!) / (fb - fa)) : 0;
-          } else {
-            phoneScore = 0;
-          }
-        } else {
-          const phones = sk.ev.segmentPhones(nucleus, a, b);
-          phoneScore = D.nucleusWeight * phones.nucleus - D.silenceWeight * phones.silence;
+        const phasePenalty = Math.abs(sixteenths - Math.round(sixteenths));
+        let phoneScore = 0;
+        if (nucPref !== null) {
+          const margin = dur > 0.12 ? 0.03 : 0;
+          const fa = Math.max(0, Math.min(nucPref.frames, Math.round((a + margin) * 100)));
+          const fb = Math.max(0, Math.min(nucPref.frames, Math.round((b - margin) * 100)));
+          if (fb > fa) phoneScore = D.nucleusWeight * ((nucPref.prefix[fb]! - nucPref.prefix[fa]!) / (fb - fa));
         }
         table[qOff + k] =
           -D.durationWeight * Math.abs(Math.log(dur / meanDur)) - D.phaseWeight * phasePenalty - D.insideWeight * inside + phoneScore;
@@ -434,13 +386,16 @@ function snapToBeats(sk: LineSkeleton, path: number[], D: GuidedDesign): number[
 }
 
 /** Where the voice stops after a syllable [a, b]: the end of the run of pitch notes that overlaps it, following on through notes starting
- *  within 50 ms of the run's end, never past `limit`. undefined when no note overlaps the syllable. */
+ *  within 50 ms of the run's end, never past `limit`. `notes` must be sorted by start time. */
 function voicedUntil(notes: Array<{ start: number; end: number }>, a: number, b: number, limit: number): number | undefined {
   let v: number | undefined;
-  for (const n of notes) if (n.start < b && n.end > a && (v === undefined || n.end > v)) v = n.end;
+  for (const n of notes) {
+    if (n.start >= b) break;
+    if (n.end > a && (v === undefined || n.end > v)) v = n.end;
+  }
   if (v === undefined) return undefined;
-  const sorted = notes.filter((n) => n.start >= a).sort((x, y) => x.start - y.start);
-  for (const n of sorted) {
+  for (const n of notes) {
+    if (n.start < a) continue;
     if (n.start > v + 0.05 || n.start >= limit) break;
     if (n.end > v) v = n.end;
   }
@@ -458,6 +413,7 @@ export function joinLineEnds(
   breaths: Array<{ start: number; end: number }>,
   D: GuidedDesign
 ): void {
+  const sortedNotes = [...notes].sort((x, y) => x.start - y.start);
   for (const lp of linePins) {
     if (lp.pins[lp.syllableCount] !== undefined) continue;
     const next = lines[lp.lineIndex + 1];
@@ -466,7 +422,7 @@ export function joinLineEnds(
     const last = word.syl![word.syl!.length - 1]!;
     const target = next === undefined ? Infinity : next.words[0]!.syl![0]![0];
     if (D.restMinSec > 0) {
-      const v = voicedUntil(notes, last[0], last[1], target);
+      const v = voicedUntil(sortedNotes, last[0], last[1], target);
       if (v !== undefined && target - v >= D.restMinSec) {
         last[1] = Math.max(last[0] + MIN_SYL_SEC, v);
         word.end = last[1];
@@ -553,9 +509,29 @@ function decodeChain(cands: number[][], u: Float64Array[], pair: Float64Array[],
 export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: BoundaryGuide | null; design?: Partial<GuidedDesign> }): SolveOutput {
   const D: GuidedDesign = { ...GUIDED_DESIGN, ...GUIDED_DESIGN_BY_LANG[input.evidence.language], ...input.design };
   const baseGuideScale = GUIDE_SCALE_BY_LANG[input.evidence.language];
-  const { consensus, linePins, ev } = prepareSolve(input);
+  const { consensus: rawConsensus, linePins, ev } = prepareSolve(input, { guardConsensus: input.guide !== null });
+  const { lines: consensus } = input.guide !== null
+    ? rescueLinesWithNeuralAlign(rawConsensus, linePins, input.evidence.boundary, {
+        posteriors: input.evidence.posteriors,
+        nucleusFor: input.evidence.nucleusFor,
+        f0Hz: input.evidence.f0Hz,
+        rmvpeNotes: input.evidence.rmvpeNotes,
+        harmoNotes: input.evidence.harmoNotes,
+      })
+    : { lines: rawConsensus };
+  if (D.globalPrior > 0 && input.guide !== null) {
+    const { boundary, posteriors, nucleusFor, fullBase, fullCombined } = input.evidence;
+    const pins = linePins.map((lp) => lp.pins);
+    const opinions = [
+      fullBase.map((l, i) => getBoundaryTimes(linePins[i]!.isAnchored ? input.sliced[i]!.base : l)),
+      (fullCombined ?? []).map((l, i) => getBoundaryTimes(linePins[i]!.isAnchored ? input.sliced[i]!.combined ?? l : l)),
+    ];
+    globalBoundaryTimes(consensus, boundary, posteriors, nucleusFor, opinions, pins)?.forEach((times, i) => {
+      consensus[i] = writeBoundaryTimes(consensus[i]!, times);
+      pinLineBoundaries(consensus[i]!, pins[i]!);
+    });
+  }
   const eighths = eighthGrid(ev.events, D);
-  const audio = D.audioVote > 0 ? audioOnsets(input.evidence.audio, input.evidence.sampleRate, D) : [];
   const order = linePins.map((_, i) => i).sort((a, b) => linePins[a]!.lineIndex - linePins[b]!.lineIndex);
   const pinnedEnd = new Map(linePins.flatMap((lp) => (lp.pins[lp.syllableCount] === undefined ? [] : [[lp.lineIndex, lp.pins[lp.syllableCount]!] as const])));
 
@@ -576,7 +552,7 @@ export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: Bounda
         // After the previous line's last syllable start, and after its end when the user pinned that end.
         keepAfter(skeleton, lp.pins, Math.max(prevSyl[prevSyl.length - 1]![0] + D.minSylSec, pinnedEnd.get(lp.lineIndex - 1) ?? -Infinity), D);
       }
-      const le = lineEvents(skeleton, eighths, audio, D);
+      const le = lineEvents(skeleton, eighths, D);
       const u = unaryRows(skeleton, le, lp.pins, input.guide, D, guideScale);
       pruneCandidates(skeleton, u, lp.pins, D, 64);
       const pair = pairTables(skeleton, le, D);

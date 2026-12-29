@@ -11,9 +11,9 @@ Two packages, published in this order: **`beatsync`** (beat tracking, a dependen
    | Package | Files | Unpacked | Tarball |
    |---|---|---|---|
    | `beatsync` | 21 | 79 MB | 72 MB |
-   | `lyricsync` | about 94 | about 725 MB | about 665 MB |
+   | `lyricsync` | about 290 | about 860 MB | about 780 MB |
 
-   Most public registries will not accept a tarball of 665 MB; check the limits of your target registry (npm, a private registry, GitHub Packages) before planning the release. Quantized weights barely compress further, so the tarball is close to the unpacked size.
+   Most public registries will not accept a tarball of 780 MB; check the limits of your target registry (npm, a private registry, GitHub Packages) before planning the release. Quantized weights barely compress further, so the tarball is close to the unpacked size.
 4. **Dependency spec.** During development `lyricsync` depends on `"beatsync": "file:../beatsync"`. Publish `beatsync` first, then replace that line with its version range (`"^0.1.0"`). `npm publish` runs `prepublishOnly` (`npm run build && node scripts/prepublish-check.mjs`), which **refuses** to publish while any dependency is a `file:`/`link:`/`workspace:` spec or while `dist/`, the models or `weights/index.json` are missing.
 
 ## Checklist
