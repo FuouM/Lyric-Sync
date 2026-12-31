@@ -4,7 +4,7 @@
 //
 // <songs>/<id>/
 //   project.json                       video project with only the song asset (assets.song.src = the mix)
-//   user_input/prompt.yaml             song and stem names, nearest_bpm, grid (fixed = exact BPM), tempo_changes, first_downbeat_s
+//   user_input/prompt.yaml             song and stem names, nearest_bpm, grid (fixed = exact BPM), tempo_changes, beat_pins, first_downbeat_s
 //   user_input/<mix>, user_input/stems/<vocal>
 //   user_input/lyrics.txt              the lyrics as typed;  user_input/lyrics.sync.json  the parsed lyrics contract
 //   generated/timing.ai.json           beat grid (beatsync)
@@ -16,7 +16,7 @@
 // The build is a pipeline of stages; a stage whose result exists is skipped, so a failed build resumes where it stopped.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { checkTempoChanges, computeFeatures, type TempoChange } from "../../../beatsync/src/index.ts";
+import { checkBeatPins, checkTempoChanges, computeFeatures, type BeatPin, type TempoChange } from "../../../beatsync/src/index.ts";
 import { songBeatsDocument } from "./beats.ts";
 import { inferenceDevice } from "./device.ts";
 import {
@@ -40,7 +40,7 @@ import {
 import type { BeatsDocument, ConsensusLine } from "../../src/index.ts";
 import { isRecord, isStringArray } from "../../src/guards.ts";
 import { dictionaryG2P, japaneseLyricsToRomaji, type KanaConversion } from "../../src/lyrics/index.ts";
-import { findSongDir, readPromptManifest, readSongPrompt, SONG_ID_RE, songDir, songFolderPaths, songInputs, type GridMode, type SongsRoots } from "../../src/song-folder.ts";
+import { findSongDir, readPromptManifest, readSongPrompt, SONG_ID_RE, songDir, songFolderPaths, songInputs, withBeatMap, type GridMode, type SongsRoots } from "../../src/song-folder.ts";
 
 export interface WizardJob {
   project: string;
@@ -136,6 +136,8 @@ export interface CreateInput {
   bpm: number;
   /** Tempo changes after the start of the song, increasing in time. */
   tempoChanges: TempoChange[];
+  /** Beats fixed by tapping along (see SongPrompt.beatPins); empty when none is. */
+  beatPins: BeatPin[];
   firstDownbeat: number | null;
   /** "fixed": exact BPM, beats at first downbeat + k * 60 / bpm without the beat tracker (tempo changes are kept but ignored). */
   grid: GridMode;
@@ -172,6 +174,7 @@ export async function createSong(songsRoot: string, input: CreateInput): Promise
   if (input.firstDownbeat !== null && !(input.firstDownbeat >= 0)) throw new Error("The first downbeat must be a time in seconds, 0 or more.");
   checkTempoChanges(input.bpm, input.tempoChanges);
   for (const c of input.tempoChanges) if (c.bpm < 40 || c.bpm > 260) throw new Error(`The tempo from ${c.at} s must be between 40 and 260 BPM.`);
+  checkBeatPins(input.beatPins);
   const dir = songDir(songsRoot, input.id);
   if (fs.existsSync(dir)) throw new Error(`${dir} already exists. Choose another id, or resume its build.`);
   const check = checkLyrics(input.lyrics, input.language, input.pronunciations);
@@ -190,7 +193,6 @@ export async function createSong(songsRoot: string, input: CreateInput): Promise
     `nearest_bpm: ${input.bpm}`,
     ...(input.grid === "fixed" ? ["grid: fixed"] : []),
     ...(input.firstDownbeat === null ? [] : [`first_downbeat_s: ${input.firstDownbeat}`]),
-    ...(input.tempoChanges.length === 0 ? [] : ["tempo_changes:", ...input.tempoChanges.flatMap((c) => [`  - at: ${c.at}`, `    bpm: ${c.bpm}`])]),
     "files:",
     `  song: ${yamlString(mixName)}`,
     "  lyrics: lyrics.txt",
@@ -199,7 +201,7 @@ export async function createSong(songsRoot: string, input: CreateInput): Promise
     `    vocal: ${yamlString(vocalName)}`,
     "",
   ].join("\n");
-  fs.writeFileSync(path.join(dir, "user_input", "prompt.yaml"), prompt, "utf8");
+  fs.writeFileSync(path.join(dir, "user_input", "prompt.yaml"), withBeatMap(prompt, input.bpm, input.tempoChanges, input.beatPins), "utf8");
   const parsed = parseLyricsText(input.lyrics, input.language, input.pronunciations);
   writeJson(path.join(dir, "user_input", "lyrics.sync.json"), { language: parsed.definition.language, lines: syncLines(parsed) });
   writeJson(path.join(dir, "project.json"), {

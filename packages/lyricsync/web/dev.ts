@@ -12,7 +12,7 @@
 //   POST /api/wizard/pronounce { language, input }   phones for a hand-added pronunciation ("sounds like" words, or phones).
 //   POST /api/wizard/kana { text }       Japanese lyrics in kanji/kana -> romaji (server/wizard.ts convertJapanese): { ok, text,
 //                                          changed: [{ lineNo, before, after, foreign }] } or { ok: false, error }.
-//   POST /api/wizard/create  (multipart: id, language, bpm, exactBpm ("1": grid: fixed), tempoChanges (JSON [{at, bpm}]), firstDownbeat, lyrics, pronunciations, mix, vocal)   new song + build.
+//   POST /api/wizard/create  (multipart: id, language, bpm, exactBpm ("1": grid: fixed), tempoChanges (JSON [{at, bpm}]), beatPins (JSON [{beat, at}], optional), firstDownbeat, lyrics, pronunciations, mix, vocal)   new song + build.
 //   POST /api/wizard/resume { id }        continues a failed build.
 //   GET  /api/wizard/job                  the current or last build: state and log.
 //   GET/PUT /api/project/<id>/file/<path> song folder files (server/project-files.ts), for songs opened without the folder picker.
@@ -37,7 +37,7 @@ import { parseArgs } from "node:util";
 import { createServer, type Plugin } from "vite";
 import { handleRealign } from "./server/realign.ts";
 import { checkLyrics, convertJapanese, createSong, currentJob, parsePronunciations, resumeSong } from "./server/wizard.ts";
-import { parseTempoChanges, parseTempoMap, readTempoMap, refitTempoMap, SongNotFoundError } from "./server/beats.ts";
+import { parseBeatPins, parseTempoChanges, parseTempoMap, readTempoMap, refitTempoMap, SongNotFoundError } from "./server/beats.ts";
 import { listProjectDir, ProjectFileError, readProjectFile, writeProjectFile } from "./server/project-files.ts";
 import { analysedSplits, currentReanalyzeJob, parseSplitLines, reanalyze, updateLyrics } from "./server/syllables.ts";
 import { findSongDir, songInputs } from "../src/song-folder.ts";
@@ -303,6 +303,7 @@ const localApi: Plugin = {
           const downbeat = form.get("firstDownbeat");
           const pronunciations = form.get("pronunciations");
           const tempoChanges = form.get("tempoChanges");
+          const beatPins = form.get("beatPins");
           if (typeof id !== "string" || !isLanguage(language) || typeof lyrics !== "string" || typeof pronunciations !== "string" || typeof tempoChanges !== "string" || !(mix instanceof File) || !(vocal instanceof File)) {
             return send(res, 400, { error: "BAD_REQUEST", message: "Needs id, language, lyrics, pronunciations, tempoChanges, mix and vocal." });
           }
@@ -312,6 +313,7 @@ const localApi: Plugin = {
               language,
               bpm: Number(form.get("bpm")),
               tempoChanges: parseTempoChanges(JSON.parse(tempoChanges)),
+              beatPins: typeof beatPins === "string" ? parseBeatPins(JSON.parse(beatPins)) : [],
               firstDownbeat: typeof downbeat === "string" && downbeat.trim() !== "" ? Number(downbeat) : null,
               grid: form.get("exactBpm") === "1" ? "fixed" : "tracked",
               lyrics,

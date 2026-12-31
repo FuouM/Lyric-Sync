@@ -1364,6 +1364,47 @@
     overflow: hidden;
   }
 
+  /* Player above the lyrics */
+  .daw-listen {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .daw-listen-controls,
+  .daw-listen-group,
+  .daw-listen-empty {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .daw-listen-group {
+    gap: 0;
+    margin-left: 6px;
+  }
+
+  .daw-listen-empty {
+    color: var(--sys-text-secondary);
+  }
+
+  .daw-listen-time {
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    flex-shrink: 0;
+  }
+
+  .daw-listen-keys {
+    margin-left: auto;
+    color: var(--sys-text-secondary);
+  }
+
+  .daw-listen-wave {
+    cursor: text;
+  }
+
   /* CodeMirror 6 lyrics editor */
   .daw-cm-editor-card {
     display: flex;
@@ -1855,17 +1896,31 @@
     color: var(--sw-warn);
   }
 
-  .daw-tap-dots {
+  /* Early taps above the line, late ones below it, the newest on the right */
+  .daw-tap-plot {
+    position: relative;
     display: flex;
-    align-items: flex-end;
-    gap: 3px;
-    height: 30px;
+    flex: none;
+    justify-content: flex-end;
+    gap: 2px;
+    width: 196px;
+    height: 44px;
     margin-left: auto;
+    background: linear-gradient(var(--sys-border-medium), var(--sys-border-medium)) center / 100% 1px no-repeat;
   }
 
-  .daw-tap-dot {
-    width: 5px;
-    border-radius: 2px;
+  .daw-tap-plot span {
+    position: relative;
+    box-sizing: border-box;
+    flex: none;
+    width: 4px;
+    height: 4px;
+    margin-top: -2px;
+    border: 1px solid #6fb6ff;
+    border-radius: 50%;
+  }
+
+  .daw-tap-plot .daw-tap-plot--snapped {
     background: #6fb6ff;
   }
 

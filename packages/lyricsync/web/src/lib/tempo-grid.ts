@@ -2,7 +2,7 @@
 // Tempo maps in the web UI: the new-song wizard's preview (the beat grid that a base tempo, tempo changes and a first downbeat give;
 // the beat tracker gets the same values as its tempo prior, so the grid only shows whether they land on the music) and the editor's
 // tempo map from the dev server.
-import { isRecord } from "../../../src/guards";
+import { isRecord } from "../../../src/guards.ts";
 
 export const MIN_BPM = 40;
 export const MAX_BPM = 260;
@@ -105,4 +105,39 @@ export function tempoGrid(
   for (let k = 1; downbeat - k * period >= 0; k++) back.push(downbeat - k * period);
   back.reverse();
   return { times: [...back, ...forward], first: back.length };
+}
+
+/**
+ * The grid of a tapped song: `bars` are bar starts, their `beat` counted from the first downbeat. The beats between two bars are even;
+ * before the first bar the grid goes back at that bar's tempo, after the last one it goes on at the tempo of the last four bars and the
+ * later `changes`. `first` is the index of the downbeat in `times` (outside it when no bar is near the downbeat).
+ */
+export function barsGrid(bars: readonly BeatPin[], bpm: number, changes: readonly TempoChange[], end: number): { times: number[]; first: number } {
+  const head = bars[0]!;
+  const last = bars.at(-1)!;
+  const tempo = (a: BeatPin, b: BeatPin) => (a === b ? bpm : (60 * (b.beat - a.beat)) / (b.at - a.at));
+  const inside = bars.slice(1).flatMap((b, i) => {
+    const a = bars[i]!;
+    const n = b.beat - a.beat;
+    return Array.from({ length: n }, (_, k) => a.at + ((b.at - a.at) * k) / n);
+  });
+  const before = tempoGrid(head.at, tempo(head, bars[1] ?? head), [], head.at);
+  const later = changes.filter((c) => c.at > last.at);
+  const after = tempoGrid(last.at, tempo(bars.at(-5) ?? head, last), later, end);
+  const start = before.times.slice(0, before.first);
+  return { times: [...start, ...inside, ...after.times.slice(after.first)], first: start.length - head.beat };
+}
+
+/**
+ * The tempo that puts the beat now at `from` on `to`: a bar line dragged onto the music. The start of its stretch stays (the first
+ * downbeat, or the tempo change in force there), so a bar far from it sets the tempo finely. `change` is the index in `changes` of the
+ * tempo it sets, -1 for the starting tempo. Null when the bar starts the stretch or the tempo is out of range.
+ */
+export function tempoOfDraggedBeat(downbeat: number, bpm: number, changes: readonly TempoChange[], from: number, to: number): { change: number; bpm: number } | null {
+  const change = changes.findLastIndex((c) => c.at <= from + 1e-6);
+  const inForce = change < 0 ? bpm : changes[change]!.bpm;
+  const start = change < 0 || changes[change]!.at <= downbeat ? downbeat : changes[change]!.at;
+  const beats = Math.round(((from - start) * inForce) / 60);
+  const out = (60 * beats) / (to - start);
+  return beats !== 0 && out >= MIN_BPM && out <= MAX_BPM ? { change, bpm: out } : null;
 }
