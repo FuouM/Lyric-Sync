@@ -3,6 +3,7 @@
 //
 // Plain text (.txt):
 //   [Verse 1]                 section header (optional; applies to the lines below)
+//   [Verse 1] @ 0:32          the same, with roughly when it starts (m:ss or seconds); a hint for the aligners, on any of the headers
 //   # comment                 ignored, as are blank lines
 //   one lyric line per line   words separated by spaces; "re|con|cil|i|a|tion" gives explicit syllables;
 //                             Japanese: "ko+n|ni|chi|wa", "+" is a "|" whose syllables are shown as one unit (display only);
@@ -16,11 +17,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isRecord, isStringArray } from '../guards.ts';
-import type { Language, LyricLine, LyricsDefinition, LyricWord } from '../types.ts';
+import type { Language, LyricLine, LyricsDefinition, LyricWord, StartWindow } from '../types.ts';
 import { dictionaryG2P, pronounceAs } from './dictionary.ts';
 import { resolveSyllables } from './syllabify.ts';
 import { stripPunctuation } from './clean.ts';
-import { scanLyricsText, splitBracedToken } from './scan.ts';
+import { formatSectionTime, scanLyricsText, splitBracedToken, type ScannedLine } from './scan.ts';
 
 /** Hand-added pronunciations, keyed by pronunciationKey(word). */
 export type Pronunciations = Record<string, string[]>;
@@ -66,6 +67,7 @@ interface RawWord {
 
 interface RawLine {
   section?: string;
+  startsIn?: StartWindow;
   text?: string;
   words: RawWord[];
 }
@@ -120,13 +122,55 @@ function tokenToRawWord(token: string, where: string, language?: Language): RawW
 export interface SectionOutline {
   name: string;
   lines: number;
+  /** The rough start time written on the header, when there is one. */
+  at?: number;
+}
+
+/** How far off a section's marked time may be, in seconds. */
+export const SECTION_TIME_TOLERANCE = 5;
+
+/**
+ * What the times on the section headers say about when lines start, by line index. The first line of a marked section starts near its
+ * mark; a marked section without lines (an intro, a solo) lies between the line before it and the line after it.
+ */
+function startWindows(scanned: ScannedLine[]): Map<number, StartWindow> {
+  const windows = new Map<number, StartWindow>();
+  const limit = (line: number, from: number | null, to: number | null) => {
+    const w = windows.get(line) ?? [null, null];
+    if (from !== null) w[0] = Math.max(w[0] ?? 0, from);
+    if (to !== null) w[1] = Math.min(w[1] ?? Infinity, to);
+    windows.set(line, w);
+  };
+  const total = scanned.reduce((n, l) => n + (l.kind === 'lyric' ? 1 : 0), 0);
+  let next = 0;
+  let before: { name: string; at: number } | null = null;
+  for (const [i, l] of scanned.entries()) {
+    if (l.kind === 'lyric') next = l.index + 1;
+    if (l.kind !== 'section' || l.at === undefined) continue;
+    if (l.at === null) throw new Error(`line ${l.lineNo + 1} ([${l.name}]): write the time after "@" as minutes and seconds, such as 1:05.`);
+    if (before !== null && l.at <= before.at) {
+      throw new Error(`line ${l.lineNo + 1}: [${l.name}] is marked at ${formatSectionTime(l.at)}, but [${before.name}] before it at ${formatSectionTime(before.at)}. Sections go in the order they are sung.`);
+    }
+    before = { name: l.name, at: l.at };
+    const following = scanned.slice(i + 1).find((x) => x.kind === 'lyric' || x.kind === 'section');
+    const from = Math.max(0, l.at - SECTION_TIME_TOLERANCE);
+    const to = l.at + SECTION_TIME_TOLERANCE;
+    if (following?.kind === 'lyric') limit(next, from, to);
+    else {
+      if (next < total) limit(next, from, null);
+      if (next > 0) limit(next - 1, null, to);
+    }
+  }
+  return windows;
 }
 
 function parseTextLines(text: string, language?: Language): { lines: RawLine[]; pronunciations: Pronunciations } {
   const lines: RawLine[] = [];
   const pronunciations: Pronunciations = {};
 
-  for (const l of scanLyricsText(text)) {
+  const scanned = scanLyricsText(text);
+  const windows = startWindows(scanned);
+  for (const l of scanned) {
     if (l.kind === 'pron' && language) {
       try {
         pronunciations[pronunciationKey(l.word)] = pronounceAs(l.value, language);
@@ -136,7 +180,7 @@ function parseTextLines(text: string, language?: Language): { lines: RawLine[]; 
     }
     if (l.kind !== 'lyric') continue;
     const words = l.tokens.map((tok) => tokenToRawWord(tok.text, `line ${l.lineNo + 1}`, language));
-    lines.push({ section: l.section, words });
+    lines.push({ section: l.section, startsIn: windows.get(l.index), words });
   }
   return { lines, pronunciations };
 }
@@ -145,10 +189,17 @@ function parseTextLines(text: string, language?: Language): { lines: RawLine[]; 
 export function lyricsSectionOutline(text: string): SectionOutline[] {
   const outline: SectionOutline[] = [];
   for (const l of scanLyricsText(text)) {
-    if (l.kind === 'section') outline.push({ name: l.name, lines: 0 });
+    if (l.kind === 'section') outline.push({ name: l.name, lines: 0, ...(typeof l.at === 'number' ? { at: l.at } : {}) });
     else if (l.kind === 'lyric' && outline.length > 0) outline.at(-1)!.lines++;
   }
   return outline;
+}
+
+function readStartWindow(raw: unknown, where: string): StartWindow | undefined {
+  if (raw === undefined) return undefined;
+  const bound = (v: unknown): v is number | null => v === null || (typeof v === 'number' && Number.isFinite(v));
+  if (!Array.isArray(raw) || raw.length !== 2 || !bound(raw[0]) || !bound(raw[1])) throw new Error(`${where}: startsIn must be [earliest, latest] in seconds, null where unknown.`);
+  return [raw[0], raw[1]];
 }
 
 function parseJsonLines(raw: unknown): { language: Language | null; lines: RawLine[] } {
@@ -179,6 +230,7 @@ function parseJsonLines(raw: unknown): { language: Language | null; lines: RawLi
     });
     return {
       section: typeof entry.section === 'string' ? entry.section : undefined,
+      startsIn: readStartWindow(entry.startsIn, where),
       text: typeof entry.text === 'string' ? entry.text : undefined,
       words,
     };
@@ -202,6 +254,7 @@ function build(rawLines: RawLine[], language: Language): ParsedLyrics {
     });
     const line: LyricLine = { index, text: rl.text ?? words.map((w) => w.w).join(' '), words };
     if (rl.section) line.section = rl.section;
+    if (rl.startsIn) line.startsIn = rl.startsIn;
     return line;
   });
   return { definition: { language, lines }, autoSplit, sylJoin };
@@ -279,6 +332,8 @@ export function parseStoredDefinition(raw: unknown): LyricsDefinition {
     });
     const line: LyricLine = { index: i, text: l.text, words };
     if (typeof l.section === 'string') line.section = l.section;
+    const startsIn = readStartWindow(l.startsIn, `Lyrics definition line ${i}`);
+    if (startsIn) line.startsIn = startsIn;
     return line;
   });
   return { language, lines };

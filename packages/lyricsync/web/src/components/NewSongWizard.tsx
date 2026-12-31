@@ -10,6 +10,7 @@ import type { HitsRequest } from "../lib/hits.worker";
 import { persistedSignal } from "../lib/persisted-signal";
 import { drifts, pinsOfBars, tapGrid, tappedBars } from "../lib/tap-tempo";
 import { errorMessage } from "../lib/song-files";
+import { sectionMarks, withSectionMark } from "../lib/section-marks";
 import { LISTEN_START, ListenBar, type ListenState } from "./wizard/ListenBar";
 import { LyricsStep, pronunciationKey, type LyricsCheck, type Pronunciations } from "./wizard/LyricsStep";
 import { TEMPO_PEAKS_PER_SEC, TempoStep } from "./wizard/TempoStep";
@@ -66,6 +67,8 @@ export function NewSongWizard(props: NewSongWizardProps) {
   const [vocalPeaks, setVocalPeaks] = createSignal<Float32Array | undefined>();
   const [listen, setListen] = createSignal<ListenState>(LISTEN_START);
   const [lyrics, setLyrics] = createSignal("");
+  const sections = createMemo(() => sectionMarks(lyrics()));
+  const [cursorLine, setCursorLine] = createSignal<number | null>(null);
   const [pronunciations, setPronunciations] = createSignal<Pronunciations>({});
   const [check, setCheck] = createSignal<{ key: string; result: LyricsCheck } | null>(null);
   const [checking, setChecking] = createSignal(false);
@@ -430,12 +433,16 @@ export function NewSongWizard(props: NewSongWizardProps) {
                 peaksPerSec={TEMPO_PEAKS_PER_SEC}
                 state={listen()}
                 onState={setListen}
+                sections={sections()}
+                cursorLine={cursorLine()}
+                onMarkSection={(lineNo, at) => setLyrics(withSectionMark(lyrics(), lineNo, at))}
                 onChooseAudio={() => setStep(1)}
               />
               <LyricsStep
                 text={lyrics()}
                 language={language()}
                 onText={setLyrics}
+                onCursorLine={setCursorLine}
                 check={currentCheck()}
                 checking={checking()}
                 pronunciations={pronunciations()}

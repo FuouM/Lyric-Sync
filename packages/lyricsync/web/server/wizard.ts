@@ -158,6 +158,7 @@ const safeName = (name: string, what: string) => {
 export function syncLines(parsed: ParsedLyrics) {
   return parsed.definition.lines.map((l, li) => ({
     ...(l.section ? { section: l.section } : {}),
+    ...(l.startsIn ? { startsIn: l.startsIn } : {}),
     text: l.text,
     words: l.words.map((w, wi) => {
       const join = parsed.sylJoin[li]![wi];
@@ -344,10 +345,10 @@ export function calibrationFromSolve(def: LyricsDefinition, solved: ConsensusLin
  * `lines` are the song's lyric lines in order; lines before the first header belong to no section.
  */
 export function sectionsFromOutline(outline: SectionOutline[], lines: Array<{ start: number; end: number }>, songEnd: number) {
-  const entries: Array<{ name: string; first: number; count: number }> = [];
+  const entries: Array<{ name: string; first: number; count: number; at?: number }> = [];
   let next = lines.length - outline.reduce((n, o) => n + o.lines, 0);
   for (const o of outline) {
-    entries.push({ name: o.name, first: next, count: o.lines });
+    entries.push({ name: o.name, first: next, count: o.lines, at: o.at });
     next += o.lines;
   }
   const starts = entries.map((e, k) => (e.count > 0 ? (k === 0 ? 0 : lines[e.first]!.start) : Number.NaN));
@@ -361,7 +362,12 @@ export function sectionsFromOutline(outline: SectionOutline[], lines: Array<{ st
     const prev = entries[k - 1];
     const gapStart = prev ? lines[prev.first + prev.count - 1]!.end : 0;
     const gapEnd = j < entries.length ? lines[entries[j]!.first]!.start : songEnd;
-    for (let m = k; m < j; m++) starts[m] = gapStart + ((gapEnd - gapStart) * (m - k)) / (j - k);
+    for (let m = k; m < j; m++) {
+      const even = gapStart + ((gapEnd - gapStart) * (m - k)) / (j - k);
+      // A rough time typed on the header beats an even share, as long as it lies in the gap.
+      const at = m === 0 ? undefined : entries[m]!.at;
+      starts[m] = at !== undefined && at < gapEnd && at >= (m > k ? starts[m - 1]! : gapStart) ? at : Math.max(even, m > k ? starts[m - 1]! : even);
+    }
     k = j;
   }
   const round = (t: number) => Number(t.toFixed(3));

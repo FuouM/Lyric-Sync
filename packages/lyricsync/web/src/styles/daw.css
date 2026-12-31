@@ -1410,6 +1410,50 @@
     cursor: text;
   }
 
+  .daw-listen-wave--mark {
+    cursor: ew-resize;
+  }
+
+  /* The sections of the lyrics: with a rough start time, or not marked (yet). */
+  .daw-listen-sections {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    max-height: 52px;
+    overflow-y: auto;
+  }
+
+  .daw-section-mark {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 2px 0 6px;
+    border: 1px solid var(--cm-section);
+    border-radius: 3px;
+    color: var(--cm-section);
+    font-size: 11px;
+  }
+
+  .daw-section-mark--none {
+    padding: 0 6px;
+    border: 1px dashed var(--sys-border-dark);
+    color: var(--sys-text-secondary);
+  }
+
+  .daw-section-mark button {
+    padding: 0 2px;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .daw-section-mark button:hover {
+    text-decoration: underline;
+  }
+
   /* CodeMirror 6 lyrics editor */
   .daw-cm-editor-card {
     display: flex;

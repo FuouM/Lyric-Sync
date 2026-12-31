@@ -202,7 +202,7 @@ export function convertJapaneseLyrics(text: string, reader: JapaneseReader, g2p:
     const cr = raw.endsWith('\r') ? '\r' : '';
     const body = cr ? raw.slice(0, -1) : raw;
     const t = body.trim();
-    if (t.length === 0 || t.startsWith('#') || /^\[.+\]$/.test(t) || /^@pron\b/i.test(t) || !hasJapaneseScript(t)) return raw;
+    if (t.length === 0 || t.startsWith('#') || /^\[.+\](?:\s*@.*)?$/.test(t) || /^@pron\b/i.test(t) || !hasJapaneseScript(t)) return raw;
     const { text: after, foreign } = convertJapaneseLine(t, reader, g2p);
     changed.push({ lineNo, before: t, after, foreign });
     return after + cr;

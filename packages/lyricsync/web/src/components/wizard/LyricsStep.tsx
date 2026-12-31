@@ -27,7 +27,7 @@ import {
 import { isRecord } from "../../../../src/guards.ts";
 import { stripPunctuation } from "../../../../src/lyrics/clean.ts";
 import { applyPattern, findRepeatSuggestions, type RepeatSuggestion, type RepeatTarget } from "../../../../src/lyrics/repeats.ts";
-import { scanLyricLines, scanLyricsText } from "../../../../src/lyrics/scan.ts";
+import { formatSectionTime, scanLyricLines, scanLyricsText } from "../../../../src/lyrics/scan.ts";
 import { hasJapaneseScript, type KanaLineChange } from "../../../../src/lyrics/kana.ts";
 
 export interface LyricsIssue {
@@ -42,7 +42,7 @@ export interface LyricsCheck {
   issues: LyricsIssue[];
   lines: number;
   syllables: number;
-  sections: Array<{ name: string; lines: number }>;
+  sections: Array<{ name: string; lines: number; at?: number }>;
   autoSplit: Array<{ line: number; word: string; syllables: string[] }>;
   error?: string;
 }
@@ -54,6 +54,8 @@ export interface LyricsStepProps {
   language?: "en" | "ja";
   initialLine?: number | null;
   onText: (text: string) => void;
+  /** The text cursor moved to this line (0-based). */
+  onCursorLine?: (lineNo: number) => void;
   check: LyricsCheck | null;
   checking: boolean;
   pronunciations: Pronunciations;
@@ -643,7 +645,10 @@ export function LyricsStep(props: LyricsStepProps) {
           if (update.docChanged) {
             props.onText(update.state.doc.toString());
           }
-          if (update.docChanged || update.selectionSet) setSelectedLines(selectedLineRange(update.state));
+          if (update.docChanged || update.selectionSet) {
+            setSelectedLines(selectedLineRange(update.state));
+            props.onCursorLine?.(update.state.doc.lineAt(update.state.selection.main.head).number - 1);
+          }
         }),
       ],
     });
@@ -664,14 +669,17 @@ export function LyricsStep(props: LyricsStepProps) {
     view = null;
   });
 
-  // Sync external text into editor if changed outside (e.g. template reset or paste)
+  // Text changed outside the editor (a section marked in the player): only the part that differs, so the cursor stays where it is.
   createEffect(() => {
     const text = props.text;
-    if (view && view.state.doc.toString() !== text) {
-      view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: text },
-      });
-    }
+    const doc = view?.state.doc.toString();
+    if (!view || doc === undefined || doc === text) return;
+    const shorter = Math.min(doc.length, text.length);
+    let from = 0;
+    while (from < shorter && doc[from] === text[from]) from++;
+    let tail = 0;
+    while (tail < shorter - from && doc[doc.length - 1 - tail] === text[text.length - 1 - tail]) tail++;
+    view.dispatch({ changes: { from, to: doc.length - tail, insert: text.slice(from, text.length - tail) } });
   });
 
   // Update decorations when check results, pronunciations, or hoveredAutoSplit change
@@ -1012,10 +1020,13 @@ export function LyricsStep(props: LyricsStepProps) {
           <For each={otherIssues()}>
             {(i) => (
               <div class="daw-dict-issue">
-                <b>
-                  line{i.lines.length > 1 ? "s" : ""} {i.lines.join(", ")}, “{i.word}”
-                </b>
-                : {i.message}
+                <Show when={i.word !== ""}>
+                  <b>
+                    line{i.lines.length > 1 ? "s" : ""} {i.lines.join(", ")}, “{i.word}”
+                  </b>
+                  :{" "}
+                </Show>
+                {i.message}
               </div>
             )}
           </For>
@@ -1049,7 +1060,7 @@ export function LyricsStep(props: LyricsStepProps) {
                     <For each={c().sections}>
                       {(s) => (
                         <div>
-                          {s.name} <span class="daw-muted">{s.lines > 0 ? `${s.lines} line${s.lines === 1 ? "" : "s"}` : "instrumental"}</span>
+                          {s.name} <span class="daw-muted">{s.lines > 0 ? `${s.lines} line${s.lines === 1 ? "" : "s"}` : "instrumental"}{s.at === undefined ? "" : ` · from about ${formatSectionTime(s.at)}`}</span>
                         </div>
                       )}
                     </For>

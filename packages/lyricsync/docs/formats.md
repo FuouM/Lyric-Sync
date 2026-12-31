@@ -8,11 +8,13 @@ Every sung line of the song, in order. The forced aligner reads the lyrics as on
 
 ```
 [Verse 1]                         section header (optional, applies to the lines below)
+[Chorus] @ 0:48                   the same, with roughly when the section starts (m:ss or seconds)
 # a comment                       ignored, as are blank lines
 i looking at the walls            one lyric line per line, words separated by spaces
 re|con|cil|i|a|tion (oh) any      "|" gives explicit syllables; "(oh)" is a backing-vocal word
 ```
 
+- A time on a header is a hint for the aligners, not a pin: within 5 seconds is enough, and any header may go without. It bounds the start of the section's first line; on a section without lines (`[Solo] @ 1:30`) it keeps the line before it and the line after it on their sides. Times must increase through the song. In JSON a line carries the bounds as `"startsIn": [earliest, latest]` in seconds, `null` where unknown.
 - Words with no `|` get their syllables automatically: the **count** comes from the dictionary pronunciation (one per vowel phone), the **split** from a maximal-onset rule (`loo|king`, `de|spair`).
 - Auto-split is a heuristic. Measured against three human-annotated songs: syllable count agrees on 100% (English) / 99% (Japanese romaji) of words; the exact split of multi-syllable words agrees on ~72-75% (English) / 99% (Japanese). `init` prints every auto-split word so you can override the ones that matter with `|`.
 - Syllable *texts* only feed an onset/coda letter class, so a respelling such as `fay|ding` is fine. The syllable **count** is what the timing granularity is.

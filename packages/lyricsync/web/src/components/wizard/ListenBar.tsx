@@ -1,10 +1,12 @@
 // packages/lyricsync/web/src/components/wizard/ListenBar.tsx
 // The player above the wizard's lyrics editor, for typing what one hears: the vocal stem or the mix with its waveform, slower speeds at
-// the same pitch, and a stretch that repeats. Its keys are Alt + a letter, so they work while the cursor is in the text.
+// the same pitch, a stretch that repeats, and rough marks for where the sections start. Its keys are Alt + a letter, so they work while the cursor is in the text.
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { LcdDigits } from "soulwindow/solid/pro";
 import { readTokens } from "soulwindow/runtime";
+import { formatSectionTime } from "../../../../src/lyrics/scan.ts";
 import { formatTimecode } from "../../lib/doc-edit";
+import { markRange, sectionToMark, type SectionMark } from "../../lib/section-marks";
 import { drawPeaks, fitCanvas } from "../../lib/wave";
 import { swState } from "../../soulwindow";
 
@@ -32,6 +34,11 @@ export interface ListenBarProps {
   peaksPerSec: number;
   state: ListenState;
   onState: (s: ListenState) => void;
+  /** The [Section] headers of the lyrics, with their rough start times. */
+  sections: SectionMark[];
+  /** 0-based line of the text cursor. */
+  cursorLine: number | null;
+  onMarkSection: (lineNo: number, at: number | null) => void;
   /** Goes to the step where the files are chosen. */
   onChooseAudio: () => void;
 }
@@ -43,6 +50,9 @@ const SKIP_SEC = 3;
 /** "Repeat" with nothing marked repeats this much of what was just heard. */
 const LOOP_SEC = 4;
 const MIN_LOOP_SEC = 0.2;
+/** The flag of a section mark on the waveform. */
+const MARK_H = 15;
+const MARK_FONT = "600 11px 'Segoe UI', sans-serif";
 const RATES = [1, 0.75, 0.5] as const;
 const SOURCES: ReadonlyArray<{ id: ListenSource; label: string; icon: string }> = [
   { id: "vocal", label: "Vocal", icon: "mic-fill" },
@@ -81,9 +91,19 @@ function Player(props: ListenBarProps & { source: ListenSource; track: ListenTra
   /** A stretch being marked with the pointer; the view stands still meanwhile. */
   const [marking, setMarking] = createSignal<{ from: number; to: number; view: number } | null>(null);
 
+  /** A section mark being dragged; the view stands still meanwhile. */
+  const [dragMark, setDragMark] = createSignal<{ k: number; at: number; view: number } | null>(null);
+  const [overMark, setOverMark] = createSignal(false);
+
   const patch = (p: Partial<ListenState>) => props.onState({ ...props.state, ...p });
   const songEnd = () => duration() || (props.track.peaks ? props.track.peaks.length / props.peaksPerSec : 0);
-  const viewStart = () => marking()?.view ?? time() - VIEW_SEC / 2;
+  const viewStart = () => marking()?.view ?? dragMark()?.view ?? time() - VIEW_SEC / 2;
+  const markAt = (k: number) => (dragMark()?.k === k ? dragMark()!.at : props.sections[k]!.at);
+  const nextToMark = createMemo(() => sectionToMark(props.sections, time(), props.cursorLine));
+  const markHere = () => {
+    const k = nextToMark();
+    if (k !== null) props.onMarkSection(props.sections[k]!.lineNo, time());
+  };
 
   // Switching between vocal and mix loads the other file: the position, the speed and playing carry over.
   let resume = false;
@@ -145,6 +165,7 @@ function Player(props: ListenBarProps & { source: ListenSource; track: ListenTra
     else if (e.code === "KeyJ") seek(time() - SKIP_SEC);
     else if (e.code === "KeyL") seek(time() + SKIP_SEC);
     else if (e.code === "KeyR") e.repeat || toggleLoop();
+    else if (e.code === "KeyM") e.repeat || markHere();
     else return;
     e.preventDefault();
     e.stopPropagation();
@@ -194,6 +215,18 @@ function Player(props: ListenBarProps & { source: ListenSource; track: ListenTra
     }
     ctx.fillStyle = tl.playhead!;
     ctx.fillRect(Math.round(x(time())), 0, 1.5, WAVE_H);
+    const markColor = swState.isDark() ? "#c4adff" : "#5b21b6";
+    ctx.font = MARK_FONT;
+    props.sections.forEach((s, k) => {
+      const at = markAt(k);
+      if (at === null || x(at) > w || x(at) < -200) return;
+      const px = Math.round(x(at));
+      ctx.fillStyle = markColor;
+      ctx.fillRect(px - 1, 0, 2, WAVE_H);
+      ctx.fillRect(px, 0, ctx.measureText(s.name).width + 10, MARK_H);
+      ctx.fillStyle = swState.isDark() ? "#1a1030" : "#ffffff";
+      ctx.fillText(s.name, px + 5, MARK_H - 4);
+    });
 
     const o = fitCanvas(overview, w, OVER_H);
     o.fillStyle = tl.overviewBg!;
@@ -208,32 +241,56 @@ function Player(props: ListenBarProps & { source: ListenSource; track: ListenTra
     }
     o.fillStyle = color;
     drawPeaks(o, peaks, props.peaksPerSec, 0, total, w, OVER_H / 2, OVER_H / 2 - 2);
+    o.fillStyle = markColor;
+    props.sections.forEach((_, k) => markAt(k) !== null && o.fillRect((markAt(k)! / total) * w - 1, 0, 2, OVER_H));
     o.fillStyle = tl.playhead!;
     o.fillRect((time() / total) * w, 0, 1.5, OVER_H);
   });
 
-  // Waveform: click = go there, drag = mark a stretch to repeat, wheel = scroll. Overview: press or drag = go there.
-  let press: { x: number; at: number; view: number } | null = null;
+  /** The section mark under the pointer: its line, or its flag. */
+  const markUnder = (e: PointerEvent): number | null => {
+    const ctx = wave.getContext("2d")!;
+    ctx.font = MARK_FONT;
+    for (let k = props.sections.length - 1; k >= 0; k--) {
+      const at = props.sections[k]!.at;
+      if (at === null) continue;
+      const dx = e.offsetX - ((at - viewStart()) / VIEW_SEC) * width();
+      if (Math.abs(dx) <= 4 || (e.offsetY <= MARK_H && dx > 0 && dx < ctx.measureText(props.sections[k]!.name).width + 10)) return k;
+    }
+    return null;
+  };
+
+  // Waveform: click = go there, drag = mark a stretch to repeat, drag a section mark = move it, wheel = scroll. Overview: press or drag = go there.
+  let press: { x: number; at: number; view: number; section: number | null } | null = null;
   const onDown = (e: PointerEvent) => {
     if (e.button !== 0) return;
     const view = viewStart();
-    press = { x: e.offsetX, at: view + (e.offsetX / width()) * VIEW_SEC, view };
+    press = { x: e.offsetX, at: view + (e.offsetX / width()) * VIEW_SEC, view, section: markUnder(e) };
     wave.setPointerCapture(e.pointerId);
   };
   const onMove = (e: PointerEvent) => {
-    if (!press || (!marking() && Math.abs(e.offsetX - press.x) < 4)) return;
+    if (!press) return void setOverMark(markUnder(e) !== null);
+    if (!marking() && !dragMark() && Math.abs(e.offsetX - press.x) < 4) return;
+    if (press.section !== null) {
+      const [from, to] = markRange(props.sections, press.section, songEnd());
+      const at = props.sections[press.section]!.at! + ((e.offsetX - press.x) / width()) * VIEW_SEC;
+      return void setDragMark({ k: press.section, at: Math.max(from, Math.min(to, at)), view: press.view });
+    }
     const t = Math.max(0, Math.min(songEnd(), press.view + (e.offsetX / width()) * VIEW_SEC));
     setMarking({ from: Math.max(0, Math.min(press.at, t)), to: Math.max(press.at, t), view: press.view });
   };
   const onUp = () => {
     const m = marking();
-    if (press && !m) seek(press.at);
+    const moved = dragMark();
+    if (moved) props.onMarkSection(props.sections[moved.k]!.lineNo, moved.at);
+    else if (press && !m) seek(press.section === null ? press.at : props.sections[press.section]!.at!);
     if (m && m.to - m.from >= MIN_LOOP_SEC) {
       patch({ loop: { from: m.from, to: m.to } });
       seek(m.from);
     }
     press = null;
     setMarking(null);
+    setDragMark(null);
   };
   let scrubbing = false;
   const scrub = (e: PointerEvent) => scrubbing && seek((e.offsetX / width()) * songEnd());
@@ -301,7 +358,7 @@ function Player(props: ListenBarProps & { source: ListenSource; track: ListenTra
         </span>
         <span class="daw-listen-keys daw-tempo-keys">
           <Show when={!failed()} fallback={<span class="daw-warn">The browser cannot play this file.</span>}>
-            <kbd>Alt</kbd>+<kbd>K</kbd> play · <kbd>J</kbd> <kbd>L</kbd> ±{SKIP_SEC} s · <kbd>R</kbd> repeat
+            <kbd>Alt</kbd>+<kbd>K</kbd> play · <kbd>J</kbd> <kbd>L</kbd> ±{SKIP_SEC} s · <kbd>R</kbd> repeat · <kbd>M</kbd> mark section
           </Show>
         </span>
       </div>
@@ -309,7 +366,8 @@ function Player(props: ListenBarProps & { source: ListenSource; track: ListenTra
         <canvas
           ref={wave}
           class="daw-listen-wave"
-          title="Click to go there, drag to mark what repeats"
+          classList={{ "daw-listen-wave--mark": overMark() }}
+          title={overMark() ? "Drag to move the section" : "Click to go there, drag to mark what repeats"}
           onPointerDown={onDown}
           onPointerMove={onMove}
           onPointerUp={onUp}
@@ -333,6 +391,38 @@ function Player(props: ListenBarProps & { source: ListenSource; track: ListenTra
         />
         <Show when={!props.track.peaks}>
           <div class="daw-tempo-loading">Reading the audio…</div>
+        </Show>
+      </div>
+      <div class="daw-listen-sections">
+        <Show
+          when={props.sections.length > 0}
+          fallback={<span class="daw-muted">Type headers such as [Verse 1] in the lyrics to mark where each section starts.</span>}
+        >
+          <button
+            class="win-button ds-btn-sm"
+            disabled={nextToMark() === null}
+            title="Mark where this section starts, roughly: within 5 seconds is enough, and you can leave sections out (Alt+M)"
+            onClick={markHere}
+          >
+            <i class="bi bi-bookmark-plus" /> {nextToMark() === null ? "Mark section" : `${props.sections[nextToMark()!]!.name} starts here`}
+          </button>
+          <For each={props.sections}>
+            {(s, k) => (
+              <Show
+                when={markAt(k()) !== null}
+                fallback={<span class="daw-section-mark daw-section-mark--none" title="Not marked: the aligner finds it by itself">{s.name}</span>}
+              >
+                <span class="daw-section-mark">
+                  <button title={`Go to ${s.name}`} onClick={() => seek(markAt(k())!)}>
+                    {s.name} <b>{formatSectionTime(markAt(k())!)}</b>
+                  </button>
+                  <button title={`Remove the mark of ${s.name}`} aria-label={`Remove the mark of ${s.name}`} onClick={() => props.onMarkSection(s.lineNo, null)}>
+                    <i class="bi bi-x" />
+                  </button>
+                </span>
+              </Show>
+            )}
+          </For>
         </Show>
       </div>
     </div>
