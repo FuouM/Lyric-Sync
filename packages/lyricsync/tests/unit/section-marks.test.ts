@@ -4,7 +4,7 @@ import { describe, expect, test } from 'bun:test';
 import { globalBoundaryTimes } from '../../src/engine/global_align.ts';
 import { AlignmentDecoder } from '../../src/evidence/decoder.ts';
 import { lyricsSectionOutline, parseLyricsJson, parseLyricsText, parseStoredDefinition, SECTION_TIME_TOLERANCE as TOL } from '../../src/lyrics/parse.ts';
-import { formatSectionTime, parseSectionTime } from '../../src/lyrics/scan.ts';
+import { formatSectionTime, parseSectionTime, splitSectionHeader } from '../../src/lyrics/scan.ts';
 import type { BoundaryModelEvidence, Posteriorgram, StartWindow } from '../../src/types.ts';
 import { sectionsFromOutline, syncLines } from '../../web/server/wizard.ts';
 import { markRange, sectionMarks, sectionToMark, withSectionMark } from '../../web/src/lib/section-marks.ts';
@@ -17,6 +17,12 @@ describe('section times in the lyrics text', () => {
   test('are read as minutes and seconds, or seconds', () => {
     expect(['1:05', '0:07.5', '65', ' 12.5 ', '1:75', '1:5', 'soon', ''].map(parseSectionTime)).toEqual([65, 7.5, 65, 12.5, null, null, null, null]);
     expect([0, 59.7, 65.4].map(formatSectionTime)).toEqual(['0:00', '1:00', '1:05']);
+  });
+
+  test('follow the brackets of a header, and only those', () => {
+    expect(splitSectionHeader('[Verse 1]')).toEqual({ name: 'Verse 1', time: null });
+    expect(splitSectionHeader('[Verse [a]]@ 1:05')).toEqual({ name: 'Verse [a]', time: '1:05' });
+    expect(['[]', 'hello [x]', '[x] hello', 'me @ home', ''].map(splitSectionHeader)).toEqual([null, null, null, null, null]);
   });
 
   test('bound the first line of their section, and the lines around a section without lines', () => {

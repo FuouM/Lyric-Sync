@@ -40,13 +40,25 @@ export type ScannedLine = LineSpan &
   );
 
 const TOKEN_RE = /(?:[^\s{]|\{[^}]*\})+/g;
-const SECTION_RE = /^\[(.+?)\](?:\s*@\s*(.*))?$/;
 const BRACED_RE = /^([^{]+)\{([^}]*)\}$/;
 
 /** Splits `word{phones}` into its parts; a token without a trailing `{...}` is all word. */
 export function splitBracedToken(token: string): { word: string; phones: string | null } {
   const m = BRACED_RE.exec(token);
   return m ? { word: m[1]!, phones: m[2]! } : { word: token, phones: null };
+}
+
+/** A trimmed line as a section header: its name, and what follows the `@` when there is one. Null when it is no header. */
+export function splitSectionHeader(line: string): { name: string; time: string | null } | null {
+  let head = line;
+  let time: string | null = null;
+  if (!line.endsWith(']')) {
+    const at = line.lastIndexOf('@');
+    if (at < 0) return null;
+    head = line.slice(0, at).trimEnd();
+    time = line.slice(at + 1).trim();
+  }
+  return head.length > 2 && head.startsWith('[') && head.endsWith(']') ? { name: head.slice(1, -1).trim(), time } : null;
 }
 
 /** A rough time as typed after a section header: `1:05`, `1:05.5` or `65` (seconds). Null when it is none of these. */
@@ -97,13 +109,13 @@ export function scanLyricsText(text: string): ScannedLine[] {
     const span = { lineNo, from, to: from + raw.length - (raw.endsWith('\r') ? 1 : 0) };
     const line = raw.trim();
     const pron = pronDirective(line);
-    const header = SECTION_RE.exec(line);
+    const header = splitSectionHeader(line);
     if (line.length === 0) out.push({ ...span, kind: 'blank' });
     else if (pron) out.push({ ...span, kind: 'pron', ...pron });
     else if (line.startsWith('#')) out.push({ ...span, kind: 'comment' });
     else if (header) {
-      section = header[1]!.trim();
-      out.push({ ...span, kind: 'section', name: section, ...(header[2] !== undefined ? { at: parseSectionTime(header[2]) } : {}) });
+      section = header.name;
+      out.push({ ...span, kind: 'section', name: section, ...(header.time !== null ? { at: parseSectionTime(header.time) } : {}) });
     } else out.push({ ...span, kind: 'lyric', index: index++, ...(section !== undefined ? { section } : {}), tokens: scanTokens(raw, from) });
     from += raw.length + 1;
   });
