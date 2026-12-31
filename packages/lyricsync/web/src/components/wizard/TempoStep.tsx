@@ -263,6 +263,11 @@ export function TempoStep(props: TempoStepProps) {
   const OVER_H = 26;
   /** `--tl-*` canvas colours; readTokens reads every stylesheet, so only on a theme or accent change. */
   const palette = createMemo(() => (swState.theme(), swState.accent(), readTokens("--tl-")));
+  /** Colours the `--tl-*` tokens have none for: each must read on that theme's waveform background. */
+  const marks = () =>
+    swState.isDark()
+      ? { bar: "rgba(255,195,90,0.9)", beat: "rgba(111,182,255,0.45)", number: "#ffc35a", bar1: "#ffb703", change: "#e879f9" }
+      : { bar: "rgba(202,118,8,0.95)", beat: "rgba(0,103,192,0.4)", number: "#92400e", bar1: "#d97706", change: "#c026d3" };
 
   createEffect(() => {
     const w = width();
@@ -272,6 +277,7 @@ export function TempoStep(props: TempoStepProps) {
     const ch = changesUsed();
     const d = downbeatNum();
     const tl = palette();
+    const mk = marks();
 
     // Detail: VIEW_SEC around the play position
     const ctx = fitCanvas(canvas, w, DETAIL_H);
@@ -288,14 +294,14 @@ export function TempoStep(props: TempoStepProps) {
         const k = i - g.first;
         const bx = Math.round(x(g.times[i]!)) + 0.5;
         const bar = ((k % 4) + 4) % 4 === 0;
-        ctx.strokeStyle = bar ? "rgba(255,195,90,0.9)" : "rgba(111,182,255,0.45)";
+        ctx.strokeStyle = bar ? mk.bar : mk.beat;
         ctx.lineWidth = bar ? 2 : 1;
         ctx.beginPath();
         ctx.moveTo(bx, 16);
         ctx.lineTo(bx, DETAIL_H);
         ctx.stroke();
         if (bar && k >= 0) {
-          ctx.fillStyle = "#ffc35a";
+          ctx.fillStyle = mk.number;
           ctx.font = "600 10px 'Segoe UI', sans-serif";
           ctx.fillText(String(k / 4 + 1), bx + 3, 12);
         }
@@ -318,8 +324,8 @@ export function TempoStep(props: TempoStepProps) {
       ctx.stroke();
     }
     ctx.setLineDash([4, 3]);
-    ctx.strokeStyle = "#e879f9";
-    ctx.fillStyle = "#e879f9";
+    ctx.strokeStyle = mk.change;
+    ctx.fillStyle = mk.change;
     ctx.lineWidth = 1.5;
     ctx.font = "600 10px 'Segoe UI', sans-serif";
     for (const c of ch) {
@@ -334,7 +340,7 @@ export function TempoStep(props: TempoStepProps) {
     ctx.setLineDash([]);
     if (d !== null) {
       const fx = x(d);
-      ctx.fillStyle = "#ffb703";
+      ctx.fillStyle = mk.bar1;
       ctx.fillRect(fx - 1, 0, 3, DETAIL_H);
       ctx.beginPath();
       ctx.moveTo(fx + 2, 0);
@@ -365,10 +371,10 @@ export function TempoStep(props: TempoStepProps) {
       o.fillStyle = tl.playhead!;
       o.fillRect((t / total) * w, 0, 1.5, OVER_H);
       if (d !== null) {
-        o.fillStyle = "#ffb703";
+        o.fillStyle = mk.bar1;
         o.fillRect((d / total) * w, 0, 2, OVER_H);
       }
-      o.fillStyle = "#e879f9";
+      o.fillStyle = mk.change;
       for (const c of ch) o.fillRect((c.at / total) * w, 0, 2, OVER_H);
     }
   });

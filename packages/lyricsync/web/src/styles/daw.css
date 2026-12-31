@@ -221,13 +221,18 @@
     padding: 2px 6px 0 38px;
   }
 
+  /* SoulWindow clears a disabled segment's fill but keeps the active one's white text, which vanishes on the light theme. */
+  .ds-segmented-btn.win-button.active:disabled {
+    color: var(--sys-control-text);
+  }
+
   /* A larger, rounded, clickable chip than pro's status chip. */
   .daw-chip {
     height: 20px;
     padding: 0 7px;
-    border-color: #3a404b;
+    border-color: var(--sys-border-dark);
     border-radius: 10px;
-    background: #23272f;
+    background: var(--sys-button-bg);
     color: var(--sys-control-text);
     font: 11px / 1.35 var(--sw-font-mono);
     cursor: pointer;
@@ -331,11 +336,11 @@
   }
 
   .daw-field-error {
-    color: #ff8a80;
+    color: var(--cm-unknown);
   }
 
   .daw-field-note {
-    color: #ffd27a;
+    color: var(--cm-issue);
   }
 
   .daw-empty-note {
@@ -1455,23 +1460,49 @@
     font-family: var(--sw-font-mono);
   }
 
-  /* Syntax decorations */
+  /* Syntax decorations: text colours per theme, readable on the editor's own background. */
+  :root {
+    --cm-section: #5b21b6;
+    --cm-pron: #166534;
+    --cm-phones: #075985;
+    --cm-hover: #713f12;
+    --cm-punct: #4b6285;
+    --cm-comment: #56637a;
+    --cm-join: #0f766e;
+    --cm-unknown: #a31515;
+    --cm-issue: #7c4400;
+    --cm-custom: #1e40af;
+  }
+
+  :root:is([data-theme="dark"], [data-theme="high-contrast"]) {
+    --cm-section: #d8c8ff;
+    --cm-pron: #86efac;
+    --cm-phones: #38bdf8;
+    --cm-hover: #fef08a;
+    --cm-punct: #7b93b8;
+    --cm-comment: #8291a8;
+    --cm-join: #4ec9b0;
+    --cm-unknown: #ff9898;
+    --cm-issue: #ffd27a;
+    --cm-custom: #9fc4ff;
+  }
+
   .daw-cm-section-line {
     background: rgba(155, 120, 255, 0.12);
     border-left: 3px solid #9b78ff;
     font-weight: 600;
-    color: #d8c8ff;
+    color: var(--cm-section);
   }
 
   .daw-cm-pron-line {
     background: rgba(34, 197, 94, 0.08);
     border-left: 3px solid #22c55e;
-    color: #86efac;
+    color: var(--cm-pron);
     font-weight: 500;
   }
 
   .daw-cm-inline-phones {
-    color: #38bdf8 !important;
+    color: var(--cm-phones) !important;
     background: rgba(56, 189, 248, 0.14);
     border-radius: 3px;
     padding: 0 4px;
@@ -1492,81 +1523,80 @@
   .daw-cm-syl.daw-cm-hovered,
   .daw-cm-phone-chunk.daw-cm-hovered {
     background: rgba(245, 158, 11, 0.45) !important;
-    color: #fef08a !important;
+    color: var(--cm-hover) !important;
     box-shadow: 0 0 0 1px #f59e0b !important;
     font-weight: 600;
   }
 
   .daw-cm-inline-brace {
-    color: #7b93b8;
+    color: var(--cm-punct);
     font-weight: 400;
   }
 
   /* Editor highlight when auto-split pill is hovered in sidebar */
   .daw-cm-hovered-autofix {
     background: rgba(245, 158, 11, 0.45) !important;
-    color: #fef08a !important;
+    color: var(--cm-hover) !important;
     border-radius: 3px;
     box-shadow: 0 0 0 2px #f59e0b !important;
     font-weight: 700;
   }
 
   .daw-cm-comment-line {
-    color: #64748b;
+    color: var(--cm-comment);
     font-style: italic;
-    opacity: 0.85;
   }
 
   .daw-cm-pipe {
-    color: #7b93b8;
+    color: var(--cm-punct);
     font-weight: 700;
     padding: 0 1px;
   }
 
   /* "+" and the syllables on either side of it carry one bar on top, so a joined run reads as one unit (shown as one in the karaoke monitor). */
   .daw-cm-join {
-    color: #4ec9b0;
+    color: var(--cm-join);
     font-weight: 700;
     padding: 0 1px;
-    box-shadow: inset 0 2px 0 #4ec9b0;
+    box-shadow: inset 0 2px 0 var(--cm-join);
   }
 
   .daw-cm-joined {
-    box-shadow: inset 0 2px 0 #4ec9b0;
+    box-shadow: inset 0 2px 0 var(--cm-join);
   }
 
   .daw-cm-unknown {
     border-radius: 2px;
     background: rgba(255, 93, 93, 0.28);
     box-shadow: inset 0 -2px 0 #ff5d5d;
-    color: #ff9898;
+    color: var(--cm-unknown);
   }
 
   .daw-cm-issue {
     border-radius: 2px;
     background: rgba(240, 166, 64, 0.28);
     box-shadow: inset 0 -2px 0 var(--sw-warn);
-    color: #ffd27a;
+    color: var(--cm-issue);
   }
 
   .daw-cm-custom {
     border-radius: 2px;
     background: rgba(61, 139, 253, 0.25);
     box-shadow: inset 0 -2px 0 var(--sys-primary);
-    color: #9fc4ff;
+    color: var(--cm-custom);
   }
 
   /* A joined word that is also flagged keeps both bars: the join on top, the flag below. */
   .daw-cm-joined.daw-cm-unknown {
-    box-shadow: inset 0 2px 0 #4ec9b0, inset 0 -2px 0 #ff5d5d;
+    box-shadow: inset 0 2px 0 var(--cm-join), inset 0 -2px 0 #ff5d5d;
   }
 
   .daw-cm-joined.daw-cm-issue {
-    box-shadow: inset 0 2px 0 #4ec9b0, inset 0 -2px 0 var(--sw-warn);
+    box-shadow: inset 0 2px 0 var(--cm-join), inset 0 -2px 0 var(--sw-warn);
   }
 
   .daw-cm-joined.daw-cm-custom {
-    box-shadow: inset 0 2px 0 #4ec9b0, inset 0 -2px 0 var(--sys-primary);
+    box-shadow: inset 0 2px 0 var(--cm-join), inset 0 -2px 0 var(--sys-primary);
   }
 
   /* A word that is marked elsewhere in the text but not here: dotted, with a tooltip to use the same markup. */
@@ -1662,12 +1692,12 @@
   }
 
   .daw-dict-error {
-    color: #ffb4b4;
+    color: var(--cm-unknown);
     font-size: 11px;
   }
 
   .daw-dict-issue {
-    color: #ffd27a;
+    color: var(--cm-issue);
     line-height: 1.4;
   }
 
