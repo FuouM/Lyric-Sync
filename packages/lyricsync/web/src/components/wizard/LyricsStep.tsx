@@ -920,7 +920,7 @@ export function LyricsStep(props: LyricsStepProps) {
             </span>
           </div>
           <div class="daw-cm-toolbar-right">
-            <Show when={props.onDraft !== undefined && (props.language ?? "en") === "en"}>
+            <Show when={props.onDraft !== undefined}>
               <button
                 class="win-button ds-btn-xs"
                 title={
@@ -928,7 +928,7 @@ export function LyricsStep(props: LyricsStepProps) {
                     ? "Choose the vocal stem first (step 2)"
                     : props.text.trim() !== ""
                       ? "Only while there are no lyrics yet: clear them to draft again"
-                      : "Write down the words heard in the vocal stem, for you to correct (Ctrl+Z undoes it)"
+                      : `Write down the words heard in the vocal stem${(props.language ?? "en") === "ja" ? ", in romaji" : ""}, for you to correct (Ctrl+Z undoes it)`
                 }
                 disabled={hearing() || !props.onDraft || props.text.trim() !== ""}
                 onClick={() => void draftFromVocal()}

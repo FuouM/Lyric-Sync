@@ -279,6 +279,7 @@ export function NewSongWizard(props: NewSongWizardProps) {
   const draftLyrics = async (stem: File): Promise<string> => {
     const form = new FormData();
     form.set("vocal", stem);
+    form.set("language", language());
     const res = await fetch("/api/wizard/draft", { method: "POST", body: form });
     const data: unknown = await res.json();
     if (!res.ok || !isRecord(data) || typeof data.text !== "string") throw new Error(isRecord(data) && typeof data.message === "string" ? data.message : `HTTP ${res.status}`);

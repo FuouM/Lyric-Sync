@@ -107,11 +107,11 @@ export function checkLyrics(text: string, language: Language, pronunciations: Pr
 /** Validates hand-added pronunciations: keys as pronunciationKey makes them, phones from the dictionary's inventory. */
 export type JapaneseConversionResult = ({ ok: true } & KanaConversion) | { ok: false; error: string };
 
-/** "Draft from vocal": the words of an English vocal stem (WAV) as lyrics text, for the user to correct. */
-export async function draftFromVocal(vocal: File): Promise<string> {
+/** "Draft from vocal": the words of a vocal stem (WAV) as lyrics text (Japanese in romaji), for the user to correct. */
+export async function draftFromVocal(vocal: File, language: Language): Promise<string> {
   const { samples, channels, sampleRate } = parseWav(await vocal.arrayBuffer());
   const mono = toMono(samples, channels);
-  const { text } = await draftLyrics(sampleRate === 44100 ? mono : resample(mono, sampleRate, 44100), { device: inferenceDevice() });
+  const { text } = await draftLyrics(sampleRate === 44100 ? mono : resample(mono, sampleRate, 44100), { language, device: inferenceDevice() });
   if (text === "") throw new Error("No words were heard in the vocal stem.");
   return text;
 }

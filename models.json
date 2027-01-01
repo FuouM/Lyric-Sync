@@ -84,6 +84,27 @@
       "optional": true
     },
     {
+      "path": "packages/lyricsync/models/lyrics-draft-ja/encoder.onnx",
+      "asset": "lyricsync.lyrics-draft-ja.encoder.onnx",
+      "sha256": "735493a183f6f491bc8685e93446d85e68f9740c9022ba7aef4058c0f8688a13",
+      "size": 72225991,
+      "optional": true
+    },
+    {
+      "path": "packages/lyricsync/models/lyrics-draft-ja/context.onnx",
+      "asset": "lyricsync.lyrics-draft-ja.context.onnx",
+      "sha256": "d5144858dc9c438fdf58e9d9cb39de6d7ca48fbbb8f24d0a6952fd6defc6d21e",
+      "size": 5570914,
+      "optional": true
+    },
+    {
+      "path": "packages/lyricsync/models/lyrics-draft-ja/tokens.onnx",
+      "asset": "lyricsync.lyrics-draft-ja.tokens.onnx",
+      "sha256": "f66117e4166651cf23e1f828da1c05352693f33369c0580af8276dc3ca2f0b3e",
+      "size": 4247479,
+      "optional": true
+    },
+    {
       "path": "packages/lyricsync/models/transkun/score.onnx",
       "asset": "lyricsync.transkun.score.directml.onnx",
       "sha256": "4ae1dfa0f5b76f1ebf237a0cba4f9da6ae5c4efb324ee933cf26a87c6bbe2f4a",

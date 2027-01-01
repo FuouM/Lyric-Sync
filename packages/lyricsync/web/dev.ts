@@ -12,7 +12,7 @@
 //   POST /api/wizard/pronounce { language, input }   phones for a hand-added pronunciation ("sounds like" words, or phones).
 //   POST /api/wizard/kana { text }       Japanese lyrics in kanji/kana -> romaji (server/wizard.ts convertJapanese): { ok, text,
 //                                          changed: [{ lineNo, before, after, foreign }] } or { ok: false, error }.
-//   POST /api/wizard/draft  (multipart: vocal)   a first draft of the English lyrics heard in the vocal stem: { text }.
+//   POST /api/wizard/draft  (multipart: vocal, language)   a first draft of the lyrics heard in the vocal stem: { text }.
 //   POST /api/wizard/create  (multipart: id, language, bpm, exactBpm ("1": grid: fixed), tempoChanges (JSON [{at, bpm}]), beatPins (JSON [{beat, at}], optional), firstDownbeat, lyrics, pronunciations, mix, vocal)   new song + build.
 //   POST /api/wizard/resume { id }        continues a failed build.
 //   GET  /api/wizard/job                  the current or last build: state and log.
@@ -240,10 +240,12 @@ const localApi: Plugin = {
           return send(res, 200, await convertJapanese(body.text));
         }
         if (route === "POST /draft") {
-          const vocal = (await (await toRequest(req)).formData()).get("vocal");
-          if (!(vocal instanceof File)) return send(res, 400, { error: "BAD_REQUEST", message: "Needs vocal." });
+          const form = await (await toRequest(req)).formData();
+          const vocal = form.get("vocal");
+          const language = form.get("language");
+          if (!(vocal instanceof File) || !isLanguage(language)) return send(res, 400, { error: "BAD_REQUEST", message: "Needs vocal and language (en or ja)." });
           try {
-            return send(res, 200, { text: await draftFromVocal(vocal) });
+            return send(res, 200, { text: await draftFromVocal(vocal, language) });
           } catch (e: unknown) {
             return fail(res, 422, e);
           }

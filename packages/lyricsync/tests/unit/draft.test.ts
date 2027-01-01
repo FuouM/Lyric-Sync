@@ -1,6 +1,6 @@
 // packages/lyricsync/tests/unit/draft.test.ts
 import { describe, expect, test } from 'bun:test';
-import { draftText, songPieces, wordsOfTokens, type DraftWord } from '../../src/draft.ts';
+import { draftText, piecesOfJapanese, songPieces, wordsOfTokens, type DraftWord } from '../../src/draft.ts';
 
 const RATE = 44100;
 const word = (w: string, start: number, opensPhrase = false): DraftWord => ({ w, start, opensPhrase });
@@ -29,25 +29,47 @@ describe('wordsOfTokens', () => {
   });
 });
 
+describe('piecesOfJapanese', () => {
+  const heard = (...texts: string[]) => piecesOfJapanese(texts.map((text, time) => ({ text, time })));
+
+  test('drops punctuation and special tokens, and marks what follows punctuation', () => {
+    expect(heard('\u2581ほら', 'また', '。', '\u2581', '<unk>', '君が', '、です。', 'ー')).toEqual([
+      word('ほら', 0), word('また', 1), word('君が', 5, true), word('です', 6), word('ー', 7, true),
+    ]);
+  });
+
+  test('joins the letters of a foreign word only', () => {
+    expect(heard('\u2581ma', 'ny', '\u2581to', '夢', 'a')).toEqual([word('many', 0), word('to', 2), word('夢', 3), word('a', 4)]);
+  });
+
+  test('nothing but punctuation', () => {
+    expect(heard('。', '\u2581', '<dup:ja:<unk>>')).toEqual([]);
+  });
+});
+
 describe('draftText', () => {
+  test('writes Japanese without spaces, except beside another script', () => {
+    const words = ['灰色', 'の', 'ハッピー', 'day', 'です'].map((w, i) => word(w, i * 0.2));
+    expect(draftText([...words, word('空', 2)], 0)).toBe('灰色のハッピー day です\n空');
+  });
   test('breaks lines at pauses and stanzas at long ones', () => {
     const words = [word('a', 0), word('b', 0.3), word('c', 0.6), word('d', 2), word('e', 2.3), word('f', 2.6), word('g', 9), word('h', 9.3)];
-    expect(draftText(words)).toBe('a b c\nd e f\n\ng h');
+    expect(draftText(words, 2.5)).toBe('a b c\nd e f\n\ng h');
   });
 
   test('slow singing is not broken into single words', () => {
-    expect(draftText([0, 1.5, 3, 4.5, 6].map((t) => word('la', t)))).toBe('la la la la la');
+    expect(draftText([0, 1.5, 3, 4.5, 6].map((t) => word('la', t)), 2.5)).toBe('la la la la la');
   });
 
   test('a capital letter breaks at a shorter pause', () => {
-    const at = (opensPhrase: boolean) => draftText([word('a', 0), word('b', 0.3), word('c', 0.6), word('D', 1.4, opensPhrase), word('e', 1.7)]);
+    const at = (opensPhrase: boolean) => draftText([word('a', 0), word('b', 0.3), word('c', 0.6), word('D', 1.4, opensPhrase), word('e', 1.7)], 2.5);
     expect(at(false)).toBe('a b c D e');
     expect(at(true)).toBe('a b c\nD e');
   });
 
   test('no words and one word', () => {
-    expect(draftText([])).toBe('');
-    expect(draftText([word('oh', 3)])).toBe('oh');
+    expect(draftText([], 2.5)).toBe('');
+    expect(draftText([word('oh', 3)], 2.5)).toBe('oh');
   });
 });
 
