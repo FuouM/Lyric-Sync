@@ -2,7 +2,8 @@
 # frozen HuBERT / MERT features (stage 4 of the survey's experiment plan). MERT is MERT-v2-FullSong, the encoder of YuE2 (25 fps, CC BY-NC 4.0).
 #   cfg["encoder"]: "conformer" (attention + convolution, 4 blocks; "conformer8": 8), "convnext" (convolution only), or "frozen:<teachers>"
 #   "whisper": the pretrained encoder of openai/whisper-tiny (MIT), trained further
-#   <teachers>: joined by "+": "hubert" (mHuBERT), "hubert4" (its first 4 layers; any number), "cnhubert" (the encoder HubertFA runs), "mert"
+#   <teachers>: joined by "+": "hubert" (mHuBERT), "hubert4" (its first 4 layers; any number), "cnhubert" (the encoder HubertFA runs), "mert",
+#   "tinyasr" (the encoder of its English pack, tinyasr.py)
 import os
 
 import torch
@@ -37,9 +38,13 @@ class Teacher(nn.Module):
             self.net = AutoModel.from_pretrained(MERT, cache_dir=cache_dir, trust_remote_code=True, dtype=torch.float16)
             self.up = torchaudio.transforms.Resample(SR, 24000)
             self.layers, self.taps = 24, (7, 15, 23)
+        elif name == "tinyasr":
+            from tinyasr import TinyEncoder
+            self.net = TinyEncoder()
+            self.layers, self.taps = 1, (0,)
         else:
             raise ValueError("unknown teacher %r" % name)
-        self.dim = self.net.config.hidden_size
+        self.dim = self.net.dim if name == "tinyasr" else self.net.config.hidden_size
         for p in self.net.parameters():
             p.requires_grad_(False)
         self.eval()
@@ -50,6 +55,9 @@ class Teacher(nn.Module):
     @torch.no_grad()
     def states(self, wav):
         x = wav.float()
+        if self.name == "tinyasr":
+            with torch.autocast("cuda", dtype=torch.float16):
+                return self.net(x)[None].float()
         if self.name == "mert":
             x = self.up(x)
         elif self.name != "cnhubert":  # HubertFA feeds that one the plain waveform

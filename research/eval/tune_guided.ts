@@ -244,6 +244,13 @@ if (!isMainThread) {
   }
   const base = await run({});
   const baseline = measures(base, true);
+  // OUT=<json>: every song's errors at the current constants, to compare two sets of models (compare_runs.ts).
+  if (process.env.OUT) {
+    fs.writeFileSync(process.env.OUT, JSON.stringify(jobs.map((j) => {
+      const r = base[`${j.set}/${j.id}`]!;
+      return { set: j.set, id: j.id, tune: j.tune, ...(r.words ? { free: wordErrors(r), pinned: r.pinned } : { anchored: [r.pair![0]], free: [r.pair![1]] }) };
+    })));
+  }
   const objective = (m: Record<string, number>): number => mean(Object.keys(baseline).map((k) => m[k]! / baseline[k]!));
   const row = (m: Record<string, number>): string => Object.values(m).map((v) => v.toFixed(2)).join(' | ');
   const start = performance.now();

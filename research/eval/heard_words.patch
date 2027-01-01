@@ -1,0 +1,221 @@
+diff --git a/packages/lyricsync/src/engine/global_align.ts b/packages/lyricsync/src/engine/global_align.ts
+index d97bed6..80b8df8 100644
+--- a/packages/lyricsync/src/engine/global_align.ts
++++ b/packages/lyricsync/src/engine/global_align.ts
+@@ -29,9 +29,20 @@ export const GLOBAL_ALIGN = {
+   gapPenalty: 2,
+   /** and per second of such a gap: a line is sung in one go, so a word far from the rest of its line is misplaced. */
+   gapPerSec: 3,
++  /** and per second of such a gap in which someone sings (voiced pitch): the line's words are more likely there than skipped. */
++  voicedGapPerSec: 0,
++  /** Weight of the boundary model's score of a line's end. Above 0 every line is followed by a gap of at least one step, entered at its end. */
++  lineEndWeight: 0,
+   /** A forced aligner's time for a boundary: score lost at alignerCapSec or further from it (per aligner), growing linearly up to there. */
+   alignerWeight: 3,
+   alignerCapSec: 0.5,
++  /** A word recogniser heard this word here (HeardWord): score gained at the word's start, per heard word, when it and both its neighbours match;
++   *  a third of it per match. Full within heardNearSec of the heard time, gone at heardFarSec. */
++  heardWeight: 0,
++  heardNearSec: 0.25,
++  heardFarSec: 0.8,
++  /** Matches below this (1/3: the word alone, 2/3: one neighbour too, 1: both) do not count. */
++  heardMinMatch: 0,
+   /** Shortest vowel, in 20 ms steps. */
+   minVowelSteps: 3,
+   /** Score lost per second that a line starts outside its rough window (a section time the user marked). */
+@@ -40,6 +51,30 @@ export const GLOBAL_ALIGN = {
+ 
+ export type GlobalAlignDesign = Record<keyof typeof GLOBAL_ALIGN, number>;
+ 
++/** A word heard in the vocal without knowing the lyrics, and roughly when it starts. */
++export interface HeardWord {
++  w: string;
++  start: number;
++}
++
++const plainWord = (w: string): string => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
++
++/** Per line and word: the times at which that word was heard, with how well its neighbours match there (1/3 to 1). */
++function heardMatches(lines: ConsensusLine[], heard: readonly HeardWord[]): Array<Array<Array<{ at: number; match: number }>>> {
++  const spoken = heard.map((h) => plainWord(h.w));
++  const places = new Map<string, number[]>();
++  spoken.forEach((w, i) => (places.get(w) ?? places.set(w, []).get(w)!).push(i));
++  const song = lines.flatMap((l) => l.words.map((w) => plainWord(w.w ?? '')));
++  let flat = 0;
++  return lines.map((l) => l.words.map(() => {
++    const k = flat++;
++    return (places.get(song[k]!) ?? []).map((i) => ({
++      at: heard[i]!.start,
++      match: (1 + Number(k > 0 && i > 0 && song[k - 1] === spoken[i - 1]) + Number(k + 1 < song.length && i + 1 < spoken.length && song[k + 1] === spoken[i + 1])) / 3,
++    }));
++  }));
++}
++
+ /** Seconds per step of the alignment: two 10 ms evidence frames. */
+ const FRAMES_PER_STEP = 2;
+ /** Score lost per step that a pinned boundary is away from its pin: large, but finite, so pins that contradict each other still leave a path. */
+@@ -87,9 +122,10 @@ function buildGraph(lines: ConsensusLine[], nucleusFor: NucleusResolver, D: Glob
+     let j = 0;
+     line.words.forEach((w, wi) => {
+       const n = w.syl && w.syl.length > 0 ? w.syl.length : 1;
+-      const gap = add(GAP, exits, -1, wi === 0 ? {} : { cost: D.gapPenalty, inLine: true });
++      const ends = D.lineEndWeight > 0 && wi === 0 && li > 0;
++      const gap = add(GAP, exits, -1, wi > 0 ? { cost: D.gapPenalty, inLine: true } : ends ? { boundary: [li - 1, g.vowels[li - 1]!.length] } : {});
+       if (g.starts.length === 0) g.starts.push(gap);
+-      let from = [gap, ...exits];
++      let from = ends ? [gap] : [gap, ...exits];
+       for (let si = 0; si < n; si++, j++, flat++) {
+         const ph = nucleusFor(w.w ?? '', si, w.sylText?.[si] ?? w.w ?? '', n);
+         if (ph.first >= 0 && ph.first !== ph.nucleus) from = [add(ph.first, from, flat), ...from];
+@@ -161,7 +197,9 @@ export function globalBoundaryTimes(
+   opinions: Array<Array<number[] | null>> = [],
+   pins: Array<Array<number | undefined>> = [],
+   design: Partial<GlobalAlignDesign> = {},
+-  windows: Array<StartWindow | undefined> = []
++  windows: Array<StartWindow | undefined> = [],
++  heard: readonly HeardWord[] = [],
++  f0Hz: readonly number[] = []
+ ): number[][] | null {
+   const D: GlobalAlignDesign = { ...GLOBAL_ALIGN, ...design };
+   const { queries } = boundary;
+@@ -196,12 +234,24 @@ export function globalBoundaryTimes(
+     emission.set(phone, row);
+     return row;
+   };
+-  const lineGap = emissionOf(GAP).map((e) => e - D.gapPerSec * stepSec);
++  const lineGap = emissionOf(GAP).map((e, t) => e - (D.gapPerSec + (f0Hz[t * FRAMES_PER_STEP]! > 0 ? D.voicedGapPerSec : 0)) * stepSec);
+   const emissions = g.phone.map((p, s) => (p === GAP && g.inLine[s] ? lineGap : emissionOf(p)));
+ 
++  const matches = D.heardWeight > 0 && heard.length > 0 ? heardMatches(lines, heard) : null;
++  // Per line, the word that starts at each syllable boundary.
++  const wordAt = lines.map((l) => {
++    const at = new Map<number, number>();
++    let j = 0;
++    l.words.forEach((w, wi) => {
++      at.set(j, wi);
++      j += w.syl && w.syl.length > 0 ? w.syl.length : 1;
++    });
++    return at;
++  });
+   const entry = g.boundary.map((b) => {
+     if (b === null) return null;
+-    const row = boundaryScores(boundary, b[0], b[1], T).map((x) => x * D.boundaryWeight);
++    const end = b[1] === queries[b[0]]!.length - 1;
++    const row = boundaryScores(boundary, b[0], b[1], T).map((x) => x * (end ? D.lineEndWeight : D.boundaryWeight));
+     const pin = pins[b[0]]?.[b[1]];
+     if (pin !== undefined) {
+       const at = Math.max(1, Math.min(T - 1, Math.round(pin / stepSec)));
+@@ -214,6 +264,18 @@ export function globalBoundaryTimes(
+       if (at === undefined) continue;
+       for (let t = 0; t < T; t++) row[t]! -= D.alignerWeight * Math.min(1, Math.abs(t * stepSec - at) / D.alignerCapSec);
+     }
++    const word = matches === null ? undefined : wordAt[b[0]]!.get(b[1]);
++    if (word !== undefined) {
++      const gain = new Float32Array(T);
++      for (const { at, match } of matches![b[0]]![word]!) {
++        if (match < D.heardMinMatch) continue;
++        for (let t = Math.max(0, Math.ceil((at - D.heardFarSec) / stepSec)); t < T && t * stepSec < at + D.heardFarSec; t++) {
++          const near = Math.min(1, (D.heardFarSec - Math.abs(t * stepSec - at)) / (D.heardFarSec - D.heardNearSec));
++          gain[t] = Math.max(gain[t]!, D.heardWeight * match * near);
++        }
++      }
++      for (let t = 0; t < T; t++) row[t]! += gain[t]!;
++    }
+     const window = b[1] === 0 ? windows[b[0]] : undefined;
+     if (window) for (let t = 0; t < T; t++) row[t]! -= D.windowPerSec * startMissSec(window, t * stepSec);
+     return row;
+diff --git a/packages/lyricsync/src/engine/guided.ts b/packages/lyricsync/src/engine/guided.ts
+index 314c056..a264024 100644
+--- a/packages/lyricsync/src/engine/guided.ts
++++ b/packages/lyricsync/src/engine/guided.ts
+@@ -7,7 +7,7 @@ import { applyPath, buildLineSkeleton, chainMarginals, lowerBound, mbrPath, MIN_
+ import type { ConsensusLine } from './consensus.ts';
+ import { pinLineBoundaries, type LinePins } from './pins.ts';
+ import { fitLineExtents, marginalError, prepareSolve, reviewLine } from './solve.ts';
+-import { globalBoundaryTimes, type GlobalAlignDesign } from './global_align.ts';
++import { globalBoundaryTimes, type GlobalAlignDesign, type HeardWord } from './global_align.ts';
+ import { getBoundaryTimes, rescueLinesWithNeuralAlign, writeBoundaryTimes } from './neural_align.ts';
+ 
+ /** A trained model's say about one line's boundaries. Boundary j is the start of syllable j (end of j-1); pinned boundaries are never asked. */
+@@ -507,7 +507,7 @@ function decodeChain(cands: number[][], u: Float64Array[], pair: Float64Array[],
+ }
+ 
+ /** The whole timing solve with the guided model. Same inputs and output shape as `solveSimple`, plus the guide (null = votes only) and optional constant overrides. */
+-export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: BoundaryGuide | null; design?: Partial<GuidedDesign>; align?: Partial<GlobalAlignDesign> }): SolveOutput {
++export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: BoundaryGuide | null; design?: Partial<GuidedDesign>; align?: Partial<GlobalAlignDesign>; heard?: readonly HeardWord[] }): SolveOutput {
+   const D: GuidedDesign = { ...GUIDED_DESIGN, ...GUIDED_DESIGN_BY_LANG[input.evidence.language], ...input.design };
+   const baseGuideScale = GUIDE_SCALE_BY_LANG[input.evidence.language];
+   const { consensus: rawConsensus, linePins, ev } = prepareSolve(input, { guardConsensus: input.guide !== null });
+@@ -527,7 +527,7 @@ export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: Bounda
+       fullBase.map((l, i) => getBoundaryTimes(linePins[i]!.isAnchored ? input.sliced[i]!.base : l)),
+       (fullCombined ?? []).map((l, i) => getBoundaryTimes(linePins[i]!.isAnchored ? input.sliced[i]!.combined ?? l : l)),
+     ];
+-    globalBoundaryTimes(consensus, boundary, posteriors, nucleusFor, opinions, pins, input.align, input.startWindows)?.forEach((times, i) => {
++    globalBoundaryTimes(consensus, boundary, posteriors, nucleusFor, opinions, pins, input.align, input.startWindows, input.heard, input.evidence.f0Hz)?.forEach((times, i) => {
+       consensus[i] = writeBoundaryTimes(consensus[i]!, times);
+       pinLineBoundaries(consensus[i]!, pins[i]!);
+     });
+diff --git a/research/eval/heard_screen.ts b/research/eval/heard_screen.ts
+new file mode 100644
+index 0000000..74c79d9
+--- /dev/null
++++ b/research/eval/heard_screen.ts
+@@ -0,0 +1,58 @@
++// The free solve with the words a recogniser heard (<words.json>: { song: [[word, seconds]] }) as evidence for the song-wide alignment, against the
++// solve without them. Saved evidence only, no model runs. MUSDB tuning songs, or the held-out ones with HELD=1. Word errors are capped at 1 s.
++// usage: bun research/eval/heard_screen.ts <words.json> <constant>=<value>,... ...
++import * as fs from 'node:fs';
++import * as path from 'node:path';
++import { GLOBAL_ALIGN } from '../../packages/lyricsync/src/engine/global_align.ts';
++import { boundaryGuide, GUIDED_DESIGN, solveGuided } from '../../packages/lyricsync/src/engine/guided.ts';
++import { loadEvidence } from '../../packages/lyricsync/src/evidence/index.ts';
++import { dictionaryG2P } from '../../packages/lyricsync/src/lyrics/dictionary.ts';
++import { emptyAnchors } from '../../packages/lyricsync/src/workspace/anchors.ts';
++import { Session } from '../../packages/lyricsync/src/workspace/session.ts';
++import oovPhones from './musdb_oov.json' with { type: 'json' };
++
++const [wordsFile, ...settings] = process.argv.slice(2);
++if (!wordsFile || settings.length === 0) throw new Error('usage: heard_screen.ts <words.json> <constant>=<value>,... ...');
++const root = '.cache/musdb';
++const ids: string[] = JSON.parse(fs.readFileSync(path.join(root, 'songs.json'), 'utf8'));
++const offsets: Record<string, number> = JSON.parse(fs.readFileSync(path.join(root, 'phone_offsets.json'), 'utf8'));
++const words: Record<string, Array<[string, number]>> = JSON.parse(fs.readFileSync(wordsFile, 'utf8'));
++const oov = new Map(Object.entries(oovPhones));
++const g2p = dictionaryG2P('en');
++const sum = (xs: number[]): number => xs.reduce((a, b) => a + b, 0);
++const variants = ['current', ...settings];
++const songs: Array<{ id: string; n: number; errors: number[][] }> = [];
++const raw: number[][][] = [];
++for (const id of ids.filter((_, i) => i % 2 === (process.env.HELD === '1' ? 1 : 0))) {
++  const ws = path.join(root, 'songs', id, 'ws');
++  const session = Session.open(ws);
++  const evidence = await loadEvidence(path.join(ws, 'evidence'), path.resolve(ws, session.manifest.vocal));
++  const truth: Array<[number, number, number]> = JSON.parse(fs.readFileSync(path.join(root, 'songs', id, 'truth.json'), 'utf8'));
++  const want = truth.map(([l, w, t]) => {
++    const text = session.definition.lines[l]!.words[w]!.w;
++    return [l, w, t + (offsets[(oov.get(text)?.split(' ') ?? g2p.getPhones(text))?.[0] ?? ''] ?? offsets['*']!)] as const;
++  });
++  const heard = words[id]!.map(([w, start]) => ({ w, start }));
++  const errors = variants.map((v) => {
++    const constants = v === 'current' ? {} : Object.fromEntries(v.split(',').map((kv) => [kv.split('=')[0]!, Number(kv.split('=')[1])]));
++    for (const k of Object.keys(constants)) if (!(k in GLOBAL_ALIGN) && !(k in GUIDED_DESIGN)) throw new Error(`unknown constant ${k}`);
++    const { lines } = solveGuided({ evidence, anchors: emptyAnchors(), sliced: {}, guide: boundaryGuide(evidence.boundary), design: { ...constants, beatSnapSec: 0, beatVote: 0, eighthVote: 0, phaseWeight: 0 }, align: constants, heard });
++    return want.map(([l, w, t]) => 1000 * Math.abs(lines[l]!.words[w]!.syl![0]![0] - t));
++  });
++  raw.push(errors);
++  songs.push({ id, n: want.length, errors: errors.map((e) => e.map((x) => Math.min(1000, x))) });
++}
++console.log(`| song | ${variants.join(' | ')} |\n|${'---|'.repeat(variants.length + 1)}`);
++for (const s of songs) console.log(`| ${s.id.slice(0, 28)} | ${s.errors.map((e) => (sum(e) / s.n).toFixed(0)).join(' | ')} |`);
++console.log('\n| setting | mean ms | uncapped mean | P95 | P99 | over 300 ms | change ms (95%) | songs better / worse |\n|---|---|---|---|---|---|---|---|');
++variants.forEach((v, k) => {
++  const all = songs.flatMap((s) => s.errors[k]!);
++  const sorted = raw.flatMap((e) => e[k]!).sort((x, y) => x - y);
++  const at = (q: number): string => sorted[Math.floor(q * (sorted.length - 1))]!.toFixed(0);
++  const d = songs.map((s) => ({ sum: sum(s.errors[k]!) - sum(s.errors[0]!), n: s.n }));
++  const ratio = (r: typeof d): number => sum(r.map((x) => x.sum)) / sum(r.map((x) => x.n));
++  let seed = 1;
++  const rand = (): number => (seed = (seed * 48271) % 2147483647) / 2147483647;
++  const boot = Array.from({ length: 4000 }, () => ratio(d.map(() => d[Math.floor(rand() * d.length)]!))).sort((x, y) => x - y);
++  console.log(`| ${v} | ${(sum(all) / all.length).toFixed(1)} | ${(sum(sorted) / sorted.length).toFixed(0)} | ${at(0.95)} | ${at(0.99)} | ${((100 * all.filter((x) => x > 300).length) / all.length).toFixed(1)}% | ${ratio(d).toFixed(1)} (${boot[100]!.toFixed(1)} to ${boot[3899]!.toFixed(1)}) | ${d.filter((x) => x.sum / x.n < -0.3).length} / ${d.filter((x) => x.sum / x.n > 0.3).length} |`);
++});

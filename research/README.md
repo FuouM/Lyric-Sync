@@ -115,7 +115,34 @@ Prepares the 50-song Namine Ritsu Japanese database for evaluation and fine-tuni
 | chinese-hubert-base (shipped) | 51.0 | 71.3 | 54.9% |
 | TinyASR `en-es-it-pt` | **62.1** | **81.2** | **71.3%** |
 
-Its greedy transcription of the same vocals has a word error rate of 29.0% (median song 26%). Not tested: Japanese (its own checkpoint, `ja`), separated stems, and real heads through the solver.
+Its greedy transcription of the same vocals has a word error rate of 29.0% (median song 26%). Its Japanese checkpoint (`ja`) is measured under Lyrics drafts only.
+
+**TinyASR through the solver: not a replacement.** Real heads on its features (`boundary/train_aligner.py`, `train_student.py --encoder frozen:tinyasr`, `boundary/export_tinyasr.py`), 22 held-out MUSDB songs, nothing pinned, mean word start error with each word capped at 1 s (`eval/swap_evidence.ts`):
+
+| From TinyASR | Error |
+|---|---|
+| nothing (shipped models) | 58.2 ms |
+| everything | 83.3 ms |
+| everything but the phones | 73.4 ms |
+| only the boundary model | 56.1 ms (-4.6 to +0.3), but it needs a second encoder (about 75 MB) |
+
+The solver is tuned to the shipped phone probabilities. That is why the encoder is now distilled behind the real heads instead (`encoder/`).
+
+### Solver ideas that did not hold on the held-out songs
+
+| Idea | Tuning songs | Held-out songs |
+|---|---|---|
+| The words TinyASR hears as evidence in the whole-song aligner (`eval/heard_words.patch`, with its test `heard_screen.ts`) | 78.8 -> 64.9 ms | 58.1 -> 56.8 ms (-5.9 to +2.9) |
+| States for the ends of lines | | 58.1 -> 59.7 ms |
+| A cost for voiced gaps | no effect | |
+| `globalPrior: 1` for Japanese (`eval/japanese_screen.ts`) | slightly worse | |
+| A shorter `restMinSec` for Japanese | line ends 10.9 -> 14.7 ms | |
+
+On the tuning songs, 31 of 553 lines make 44% of the error (`eval/misplaced_lines.ts`).
+
+### Lyrics drafts
+
+`boundary/export_draft.py` and `boundary/export_draft_ja.py` make the models of "Draft from vocal" from Telegram's weights; `packages/lyricsync/docs/draft.md` has the results. `eval/draft_app_ja.ts` runs the app's Japanese draft, `eval/japanese_error.ts` scores it, `eval/japanese_lines.ts` chooses its line rule. `eval/draft_japanese.py` runs a ready-made ONNX export to compare with. The Japanese model predicts how long each token lasts: ignoring that writes held syllables many times over.
 
 ### 4-Song Calibrated Benchmark (`bench4.ts`):
 Evaluates the guided solver against 4 human-calibrated ground truth songs (`breaked`, `breaked_retro`, `suika_retro`, `pdoom`):
