@@ -547,12 +547,9 @@ export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: Bounda
       const line = lines[lp.lineIndex]!;
       const skeleton = buildLineSkeleton(line, lp.lineIndex, ev, lp.pins);
       if (input.guide !== null) addGuideCandidates(skeleton, lp.pins, input.guide);
-      const prev = lines[lp.lineIndex - 1];
-      if (prev !== undefined) {
-        const prevSyl = prev.words[prev.words.length - 1]!.syl!;
-        // After the previous line's last syllable start, and after its end when the user pinned that end.
-        keepAfter(skeleton, lp.pins, Math.max(prevSyl[prevSyl.length - 1]![0] + D.minSylSec, pinnedEnd.get(lp.lineIndex - 1) ?? -Infinity), D);
-      }
+      // After the previous line's last syllable start, and after its end when the user pinned that end.
+      const prevStart = lines[lp.lineIndex - 1]?.words.at(-1)!.syl!.at(-1)![0] ?? -Infinity;
+      keepAfter(skeleton, lp.pins, Math.max(prevStart + D.minSylSec, pinnedEnd.get(lp.lineIndex - 1) ?? -Infinity), D);
       const le = lineEvents(skeleton, eighths, D);
       const u = unaryRows(skeleton, le, lp.pins, input.guide, D, guideScale);
       pruneCandidates(skeleton, u, lp.pins, D, 64);
