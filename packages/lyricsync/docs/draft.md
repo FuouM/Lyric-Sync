@@ -28,7 +28,7 @@ Typical mistakes there: kanji of another word that sounds similar, and lines ski
 `draftLyrics` in `src/draft.ts`:
 
 1. **Pieces.** The song is cut into pieces of at most 24 s, each at the quietest moment of its last 10 s. Silent pieces are skipped.
-2. **Words.** [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) hears each piece: the English part of its `en-es-it-pt` pack (`models/lyrics-draft/`) or its `ja` pack (`models/lyrics-draft-ja/`). The encoder runs on the chosen device, the two small networks that pick the words on the CPU.
+2. **Words.** [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) hears each piece: the English part of its `en-es-it-pt` pack (`models/lyrics-draft/`) or its `ja` pack (`models/lyrics-draft-ja/`). It runs on the CPU, where a song takes about 10 s; a GPU is slower here, because it prepares itself anew for each length of piece.
 3. **Lines.** A new line starts where the time since the last word started is over both 0.9 s and 2.5 times the song's usual time between words; before a word with a capital letter the time counts 1.3 times. Over 4 s starts a new stanza. Japanese uses the 0.9 s alone, and punctuation in place of capital letters.
 4. **Romaji** (Japanese). The lines go through the same converter as "Convert from Japanese text" ([Mecari](https://github.com/google/mecari)).
 

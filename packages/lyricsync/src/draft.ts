@@ -7,7 +7,7 @@
 //                 frames to go on from there
 import * as fs from 'node:fs';
 import * as ort from 'onnxruntime-node';
-import { executionProviders, type InferenceDevice } from 'beatsync';
+import { executionProviders } from 'beatsync';
 import { stripPunctuation } from './lyrics/clean.ts';
 import { japaneseLyricsToRomaji } from './lyrics/kana-node.ts';
 import { modelFile } from './paths.ts';
@@ -149,17 +149,17 @@ export function piecesOfJapanese(tokens: ReadonlyArray<{ text: string; time: num
 /** Drafts the lyrics of an English or Japanese vocal stem (mono, 44.1 kHz). */
 export async function draftLyrics(
   samples: Float32Array,
-  options: { language?: Language; device?: InferenceDevice; onProgress?: (done: number, total: number) => void } = {}
+  options: { language?: Language; onProgress?: (done: number, total: number) => void } = {}
 ): Promise<LyricsDraft> {
-  const { language = 'en', device = 'gpu', onProgress } = options;
+  const { language = 'en', onProgress } = options;
   const pack = PACKS[language];
   const vocabulary: unknown = JSON.parse(fs.readFileSync(modelFile(pack.folder, 'tokens.json'), 'utf8'));
   if (!Array.isArray(vocabulary) || !vocabulary.every((t) => typeof t === 'string')) throw new Error(`models/${pack.folder}/tokens.json must be a list of strings.`);
-  const open = (name: string, on: InferenceDevice) => ort.InferenceSession.create(modelFile(pack.folder, name), { executionProviders: executionProviders(on), graphOptimizationLevel: 'all' });
-  const encoder = await open('encoder.onnx', device);
-  // One token at a time: too small for the trip to a GPU.
-  const context = await open('context.onnx', 'cpu');
-  const tokens = await open('tokens.onnx', 'cpu');
+  // On the CPU: a GPU prepares itself anew for each length of piece, which takes longer than the CPU needs to hear it.
+  const open = (name: string) => ort.InferenceSession.create(modelFile(pack.folder, name), { executionProviders: executionProviders('cpu'), graphOptimizationLevel: 'all' });
+  const encoder = await open('encoder.onnx');
+  const context = await open('context.onnx');
+  const tokens = await open('tokens.onnx');
   try {
     const heard = await hear(samples, vocabulary, pack.context, { encoder, context, tokens }, onProgress);
     if (language === 'en') {

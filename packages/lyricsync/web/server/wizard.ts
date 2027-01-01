@@ -111,7 +111,7 @@ export type JapaneseConversionResult = ({ ok: true } & KanaConversion) | { ok: f
 export async function draftFromVocal(vocal: File, language: Language): Promise<string> {
   const { samples, channels, sampleRate } = parseWav(await vocal.arrayBuffer());
   const mono = toMono(samples, channels);
-  const { text } = await draftLyrics(sampleRate === 44100 ? mono : resample(mono, sampleRate, 44100), { language, device: inferenceDevice() });
+  const { text } = await draftLyrics(sampleRate === 44100 ? mono : resample(mono, sampleRate, 44100), { language });
   if (text === "") throw new Error("No words were heard in the vocal stem.");
   return text;
 }
