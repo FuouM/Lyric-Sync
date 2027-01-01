@@ -132,7 +132,7 @@ The solver is tuned to the shipped phone probabilities. That is why the encoder 
 
 | Idea | Tuning songs | Held-out songs |
 |---|---|---|
-| The words TinyASR hears as evidence in the whole-song aligner (`eval/heard_words.patch`, with its test `heard_screen.ts`) | 78.8 -> 64.9 ms | 58.1 -> 56.8 ms (-5.9 to +2.9) |
+| The words TinyASR hears as evidence in the whole-song aligner (`eval/heard_words.patch`, with its test `heard_screen.ts`; applies to 3fe17c5) | 78.8 -> 64.9 ms | 58.1 -> 56.8 ms (-5.9 to +2.9) |
 | States for the ends of lines | | 58.1 -> 59.7 ms |
 | A cost for voiced gaps | no effect | |
 | `globalPrior: 1` for Japanese (`eval/japanese_screen.ts`) | slightly worse | |
