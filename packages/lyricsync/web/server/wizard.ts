@@ -39,6 +39,8 @@ import {
 } from "../../src/index.ts";
 import type { BeatsDocument, ConsensusLine } from "../../src/index.ts";
 import { isRecord, isStringArray } from "../../src/guards.ts";
+import { parseWav, resample, toMono } from "../../src/audio/audio.ts";
+import { draftLyrics } from "../../src/draft.ts";
 import { dictionaryG2P, japaneseLyricsToRomaji, type KanaConversion } from "../../src/lyrics/index.ts";
 import { findSongDir, readPromptManifest, readSongPrompt, SONG_ID_RE, songDir, songFolderPaths, songInputs, withBeatMap, type GridMode, type SongsRoots } from "../../src/song-folder.ts";
 
@@ -104,6 +106,15 @@ export function checkLyrics(text: string, language: Language, pronunciations: Pr
 
 /** Validates hand-added pronunciations: keys as pronunciationKey makes them, phones from the dictionary's inventory. */
 export type JapaneseConversionResult = ({ ok: true } & KanaConversion) | { ok: false; error: string };
+
+/** "Draft from vocal": the words of an English vocal stem (WAV) as lyrics text, for the user to correct. */
+export async function draftFromVocal(vocal: File): Promise<string> {
+  const { samples, channels, sampleRate } = parseWav(await vocal.arrayBuffer());
+  const mono = toMono(samples, channels);
+  const { text } = await draftLyrics(sampleRate === 44100 ? mono : resample(mono, sampleRate, 44100), { device: inferenceDevice() });
+  if (text === "") throw new Error("No words were heard in the vocal stem.");
+  return text;
+}
 
 // "Convert from Japanese text": kanji/kana lines -> romaji the wizard can check (src/lyrics/kana.ts, Mecari's WebAssembly
 // build). Lines already in romaji, comments, [Sections] and @pronunciations are kept as they are.

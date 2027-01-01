@@ -260,6 +260,15 @@ export function NewSongWizard(props: NewSongWizardProps) {
     }
   };
 
+  const draftLyrics = async (stem: File): Promise<string> => {
+    const form = new FormData();
+    form.set("vocal", stem);
+    const res = await fetch("/api/wizard/draft", { method: "POST", body: form });
+    const data: unknown = await res.json();
+    if (!res.ok || !isRecord(data) || typeof data.text !== "string") throw new Error(isRecord(data) && typeof data.message === "string" ? data.message : `HTTP ${res.status}`);
+    return data.text;
+  };
+
   const valid = (s: number): string | null => {
     if (s === 0) {
       if (!ID_RE.test(id())) return "Song id: lowercase letters, digits, - or _.";
@@ -447,6 +456,7 @@ export function NewSongWizard(props: NewSongWizardProps) {
                 checking={checking()}
                 pronunciations={pronunciations()}
                 onAddPronunciation={addPronunciation}
+                onDraft={vocal() ? () => draftLyrics(vocal()!) : null}
                 onRemovePronunciation={(key) => {
                   const next = { ...pronunciations() };
                   delete next[key];
