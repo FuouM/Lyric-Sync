@@ -18,6 +18,7 @@ import { boundaryGuide, solveGuided } from '../engine/guided.ts';
 import { alignAnchoredLines, computeQueries, extractEvidence, loadEvidence, readBoundaryConfig, saveEvidence } from '../evidence/index.ts';
 import { HubertAligner, HubertEncoder } from '../evidence/hubert.ts';
 import { loadAudioFile } from '../audio/audio.ts';
+import { startWindowsOf } from '../start-window.ts';
 import { parseStoredDefinition, readLyricsFile, resolveSyllables } from '../lyrics/index.ts';
 import type { AutoSplitNote } from '../lyrics/index.ts';
 import type { ConsensusLine } from '../engine/consensus.ts';
@@ -147,6 +148,8 @@ function canResliceAlignments(alignments: unknown, def: LyricsDefinition): align
   if (!isRecord(alignments) || !Array.isArray(alignments.fullBase)) return false;
   const base = alignments.fullBase;
   if (base.length !== def.lines.length) return false;
+  // Aligned with other rough section times: the lines may be somewhere else now.
+  if (JSON.stringify(alignments.startWindows) !== JSON.stringify(startWindowsOf(def))) return false;
   for (let li = 0; li < def.lines.length; li++) {
     const lDef = def.lines[li]!;
     const lBase = base[li];
@@ -371,7 +374,7 @@ export class Session {
             fullCombined = await combinedAligner.alignFullSong(audio, this.definition);
           }
 
-          fs.writeFileSync(alignPath, `${JSON.stringify({ fullBase, fullCombined }, null, 2)}\n`, 'utf8');
+          fs.writeFileSync(alignPath, `${JSON.stringify({ fullBase, fullCombined, startWindows: startWindowsOf(this.definition) }, null, 2)}\n`, 'utf8');
 
           const cfg = readBoundaryConfig();
           const queries = await computeQueries(cfg, this.definition);
@@ -394,7 +397,7 @@ export class Session {
     }
 
     const evidence = await extractEvidence({ vocalPath: this.vocalPath(), definition: this.definition, beats: beats.beats, onProgress: say, device });
-    saveEvidence(this.paths.evidence, evidence, { audioKey });
+    saveEvidence(this.paths.evidence, evidence, { audioKey, startWindows: startWindowsOf(this.definition) });
     this.evidence = null;
     // Cached per-line alignments belong to the previous evidence; they are recomputed on demand.
     if (fs.existsSync(this.paths.sliced)) {
@@ -483,7 +486,7 @@ export class Session {
     if (options.anchors !== undefined) validateAnchors(anchors, this.definition);
     const sliced = await this.alignAnchored(anchors, evidence, say, options.device);
     say('Solving...');
-    const input = { evidence, anchors, sliced };
+    const input = { evidence, anchors, sliced, startWindows: startWindowsOf(this.definition) };
     const output =
       method === 'guided'
         ? solveGuided({ ...input, guide: boundaryGuide(evidence.boundary), design: snapToBeats ? {} : { beatSnapSec: 0 } })

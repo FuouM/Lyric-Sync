@@ -317,15 +317,3 @@ export function bufferPeaks(audioBuf: AudioBuffer, peaksPerSec = 200): Float32Ar
   }
   return peaks;
 }
-
-/**
- * Decodes audio and returns peak-normalized absolute peaks at `peaksPerSec`.
- */
-export async function extractPeaks(
-  audioBytes: ArrayBuffer,
-  peaksPerSec = 200
-): Promise<{ peaks: Float32Array; durationSec: number }> {
-  const ctx = new OfflineAudioContext(1, 1, 44100);
-  const audioBuf = await ctx.decodeAudioData(audioBytes.slice(0));
-  return { peaks: bufferPeaks(audioBuf, peaksPerSec), durationSec: audioBuf.duration };
-}

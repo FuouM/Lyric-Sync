@@ -82,6 +82,21 @@ What to know about these numbers:
 - Lines with both ends pinned were not benchmarked, and the three annotated songs in the tables below were not re-run.
 - A solve takes longer: 2.5 s on average instead of 0.45 s on the CPU used here (longest 6.8 s), and 1.3 s when the same loaded song is solved again.
 
+### Rough section times
+
+Times on the section headers of the lyrics (`[Chorus] @ 0:48`, formats.md) give some lines a window in which they start (`LyricLine.startsIn`, 5 s either side of the mark). Both forced aligners (`evidence/decoder.ts`) and the whole-song aligner lose score for every second a line starts outside its window; inside it nothing changes, and pins win. Changing a time re-aligns the song on the next `prepare`. Lyrics without times give the same definition, evidence key and timing as before.
+
+Measured on the 39 songs of [MUSDB-ALT](https://huggingface.co/datasets/jazasyed/musdb-alt) (line times for the MUSDB18 test vocals; true vocal stems, no beat snap). Sections are the stanzas, marked with an error of up to 3 s. "One left out" removes a middle stanza from the lyrics while it is still sung. Lines that start more than 2 s off / more than 5 s off, and the mean error:
+
+| | No marks | Every section marked | Every other section marked |
+|---|---|---|---|
+| Complete lyrics (1580 lines) | 23 / 5, 0.26 s | 23 / 5, 0.26 s | 23 / 5, 0.26 s |
+| One section left out (1347 lines) | 73 / 53, 1.35 s | 58 / 38, 0.76 s | 58 / 38, 0.80 s |
+
+- With complete lyrics the aligners already find the sections, so marks change nothing. They help when the lyrics and the singing do not match.
+- Marks 8 s off (3 s outside the window) cost one more line with complete lyrics (24 / 5). A steeper penalty lost far more (27 lines over 2 s instead of 3, on five songs); the slopes were chosen on those five songs, which are part of the table. On the other 34, one section left out: 58 / 41, 1.05 s without marks, 51 / 35, 0.83 s with every section marked.
+- Japanese was not measured. There only the forced aligner uses the windows.
+
 ## Accuracy
 
 These numbers predate the whole-song aligner.

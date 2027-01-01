@@ -1,14 +1,17 @@
 // packages/lyricsync/web/src/components/wizard/TempoStep.tsx
 // Tempo, tempo changes and first downbeat for the new-song wizard: the mix's waveform with the beat grid the current values give, a
-// tap pad (Space) that measures the tempo, tempo changes put at the play position, and the first downbeat ("1" of the first bar) set
-// by double-click, drag or the D key.
+// tap pad (Space) that measures the tempo (taps go to the hits of the song; a song that drifts gets the time of every tapped bar), bar
+// lines to drag onto the music, tempo changes put at the play position, and the first downbeat ("1" of the first bar) set by the first
+// tap, double-click, drag or the D key.
 import { createEffect, createMemo, createSignal, For, Index, onCleanup, onMount, Show } from "solid-js";
 import { floorIndex, formatTimecode } from "../../lib/doc-edit";
-import { MAX_BPM, MIN_BPM, parseTempoRows, tempoAt, tempoGrid, type TempoRow } from "../../lib/tempo-grid";
+import { barsGrid, MAX_BPM, MIN_BPM, parseTempoRows, tempoAt, tempoGrid, tempoOfDraggedBeat, type TempoRow } from "../../lib/tempo-grid";
 import { LcdDigits } from "soulwindow/solid/pro";
 import { readTokens } from "soulwindow/runtime";
 import { persistedSignal } from "../../lib/persisted-signal";
-import { addTap, fitTaps, type Tap } from "../../lib/tap-tempo";
+import { addTap, drifts, MIN_TAPS, tapGrid, type TapGrid, type TappedBar } from "../../lib/tap-tempo";
+import type { Hit } from "../../lib/hits";
+import { drawPeaks, fitCanvas } from "../../lib/wave";
 import { swState } from "../../soulwindow";
 
 export interface TempoStepProps {
@@ -22,21 +25,41 @@ export interface TempoStepProps {
   /** Tempo changes after the start of the song, as typed. */
   changes: TempoRow[];
   onChanges: (rows: TempoRow[]) => void;
+  /** Exact BPM is on: no beat tracker, so tempo changes and tapped bars are not used. */
+  exact: boolean;
+  /** The hits of the mix, or null while they are being looked for (or cannot be). */
+  hits: Hit[] | null;
+  /** Taps on the song for its starting tempo, in song time. The wizard makes `tapped` and `bars` of them and sets the BPM and the downbeat. */
+  taps: number[];
+  onTaps: (taps: number[]) => void;
+  tapped: TapGrid | null;
+  /** The bars that follow the taps; empty with one BPM for the whole song. */
+  bars: TappedBar[];
+  follow: boolean;
+  onFollow: (v: boolean) => void;
+  snap: boolean;
+  onSnap: (v: boolean) => void;
+  /** Halves or doubles the starting tempo, and the beats per tap with it. */
+  onScale: (factor: number) => void;
 }
 
 export const TEMPO_PEAKS_PER_SEC = 100;
 const VIEW_SEC = 8;
-/** A tap more than this after the previous one starts a new measurement (on the song clock, only before the 4th tap). */
+/** A tap more than this after the previous one starts a new measurement, before the 4th tap. */
 const TAP_RESET_MS = 2000;
-/** Interval bars shown under the tap readout. */
-const TAP_DOTS = 24;
+/** The click is silent this long after a tap, so one taps to the song and not to the click. */
+const CLICK_REST_MS = 1500;
+/** Clicks are scheduled this far ahead (seconds), so they are on the beat and not on a screen frame. */
+const CLICK_AHEAD_S = 0.12;
+/** Taps shown in the early / late plot. */
+const PLOT_TAPS = 32;
 
-/** One tap measurement: its taps, the clock they are on (the song's while the mix plays, else the wall clock) and the tempo it sets. */
+/** A measurement that is not of the song's starting tempo: tapped without the song (wall clock, seconds), or for a tempo change. */
 interface TapRun {
   clock: "song" | "wall";
   /** tapTarget() when the measurement started. */
   target: number;
-  taps: Tap[];
+  taps: number[];
 }
 
 export function TempoStep(props: TempoStepProps) {
@@ -48,7 +71,7 @@ export function TempoStep(props: TempoStepProps) {
   const [time, setTime] = createSignal(0);
   const [duration, setDuration] = createSignal(0);
   const [playing, setPlaying] = createSignal(false);
-  const [tapRun, setTapRun] = createSignal<TapRun>({ clock: "wall", target: -1, taps: [] });
+  const [tapRun, setTapRun] = createSignal<TapRun | null>(null);
   const [flash, setFlash] = createSignal(0);
   const [click, setClick] = persistedSignal("lyricsync.wizard.metronomeClick", true);
   const [width, setWidth] = createSignal(600);
@@ -57,14 +80,14 @@ export function TempoStep(props: TempoStepProps) {
   const downbeatNum = () => (props.downbeat.trim() === "" ? null : Number(props.downbeat));
 
   const parsed = createMemo(() => parseTempoRows(props.changes));
+  const changesUsed = () => (props.exact ? [] : parsed().changes);
   const songEnd = createMemo(() => duration() || (props.peaks ? props.peaks.length / TEMPO_PEAKS_PER_SEC : 0));
   /** The beat grid of the tempo, its changes and the first downbeat, or null while one of them is missing or invalid. */
   const grid = createMemo(() => {
     const d = downbeatNum();
     const b = bpmNum();
-    const { changes, error } = parsed();
-    if (d === null || !(d >= 0) || !(b >= MIN_BPM && b <= MAX_BPM) || error !== null || songEnd() === 0) return null;
-    return tempoGrid(d, b, changes, songEnd());
+    if (d === null || !(d >= 0) || !(b >= MIN_BPM && b <= MAX_BPM) || parsed().error !== null || songEnd() === 0) return null;
+    return props.bars.length > 0 ? barsGrid(props.bars, b, changesUsed(), songEnd()) : tempoGrid(d, b, changesUsed(), songEnd());
   });
 
   /** Beat index at t from the grid (0 = the first downbeat), or null without a grid. */
@@ -89,8 +112,17 @@ export function TempoStep(props: TempoStepProps) {
   };
   const tapTargetLabel = () => (tapTarget() < 0 ? "the starting tempo" : `the tempo change at ${props.changes[tapTarget()]!.at} s`);
 
-  const tapFit = createMemo(() => fitTaps(tapRun().taps));
-  const resetTaps = () => setTapRun({ ...tapRun(), taps: [] });
+  const runGrid = createMemo(() => {
+    const run = tapRun();
+    return run ? tapGrid(run.taps, props.snap && run.clock === "song" ? (props.hits ?? []) : []) : null;
+  });
+  /** What the readout is about: the run that was tapped last, else the taps of the starting tempo. */
+  const shown = () => (tapRun() ? { grid: runGrid(), count: tapRun()!.taps.length } : { grid: props.tapped, count: props.taps.length });
+  const resetTaps = () => {
+    lastTap = null;
+    if (tapRun()) setTapRun(null);
+    else props.onTaps([]);
+  };
 
   // Song clock for taps: the play position extrapolated with the wall clock from the last play/seek, so taps are not
   // quantized to the media element's currentTime updates.
@@ -98,31 +130,55 @@ export function TempoStep(props: TempoStepProps) {
   const anchorClock = () => (clockAt = { perf: performance.now(), song: audio.currentTime });
   const songNow = () => clockAt.song + ((performance.now() - clockAt.perf) / 1000) * audio.playbackRate;
 
-  let lastTapWall = 0;
+  let lastTap: { wall: number; at: number } | null = null;
   const tap = () => {
     const wall = performance.now();
     const clock = playing() ? "song" : "wall";
     const target = tapTarget();
-    const run = tapRun();
-    const gap = wall - lastTapWall > TAP_RESET_MS && (clock === "wall" || run.taps.length < 4);
-    const prev = run.clock !== clock || run.target !== target || gap ? [] : run.taps;
-    lastTapWall = wall;
-    const taps = addTap(prev, clock === "song" ? songNow() : wall / 1000);
-    setTapRun({ clock, target, taps });
+    const at = clock === "song" ? songNow() : wall / 1000;
+    const pause = lastTap !== null && wall - lastTap.wall > TAP_RESET_MS;
+    const previous = pause ? null : (lastTap?.at ?? null);
+    lastTap = { wall, at };
     setFlash(flash() + 1);
-    const fit = fitTaps(taps);
-    if (taps.length >= 4 && fit) {
-      if (target < 0) props.onBpm(fit.bpm.toFixed(2));
-      else setRow(target, { bpm: fit.bpm.toFixed(2) });
+    if (clock === "song" && target < 0) {
+      setTapRun(null);
+      props.onTaps(addTap(pause && props.taps.length < MIN_TAPS ? [] : props.taps, at, previous));
+      return;
+    }
+    const run = tapRun();
+    const goOn = run !== null && run.clock === clock && run.target === target && !(pause && (clock === "wall" || run.taps.length < MIN_TAPS));
+    setTapRun({ clock, target, taps: goOn ? addTap(run.taps, at, previous) : [at] });
+    const grid = runGrid();
+    if (!grid) return;
+    if (target >= 0) setRow(target, { bpm: String(grid.steadyBpm) });
+    else {
+      // Without the song there are only beats to count: they replace what was tapped on it.
+      if (props.taps.length > 0) props.onTaps([]);
+      props.onBpm(String(grid.steadyBpm));
     }
   };
-  /** The last taps' intervals relative to the fitted beat (1 = on tempo), for the bars under the readout. */
-  const tapDots = createMemo(() => {
-    const fit = tapFit();
-    const t = tapRun().taps.slice(-TAP_DOTS - 1);
-    if (!fit) return [];
-    return t.slice(1).flatMap((p, i) => (p.beat === t[i]!.beat ? [] : [(p.t - t[i]!.t) / (fit.period * (p.beat - t[i]!.beat))]));
+  /** How early (negative) or late each of the last taps was, around the tapper's own average, in ms. */
+  const tapPlot = createMemo(() => {
+    const { grid } = shown();
+    if (!grid) return [];
+    const beat = 60 / grid.steadyBpm;
+    const off = grid.taps.map((t) => ({ ms: 1000 * (t.tapped - (grid.late === null ? grid.origin + beat * t.beat : t.at + grid.late)), snapped: t.snapped }));
+    return off.slice(-PLOT_TAPS);
   });
+  const plotRange = () => Math.max(50, ...tapPlot().map((p) => Math.abs(p.ms)));
+  const advice = () => {
+    const { grid, count } = shown();
+    if (count === 0) return "Play the song and tap every beat. Start on beat 1 of a bar.";
+    if (!grid || grid.taps.length < 8) return "Keep tapping.";
+    const pace = drifts(grid) ? `Drifts from ${grid.low.toFixed(0)} to ${grid.high.toFixed(0)} BPM.` : "Steady.";
+    if (tapRun()) return pace;
+    const wrongMode = drifts(grid) && !props.exact && !props.follow ? " Follow the song instead." : "";
+    if (!props.snap) return pace + wrongMode;
+    if (!props.hits) return `${pace}${wrongMode} Looking for hits in the song…`;
+    if (grid.late === null) return `${pace}${wrongMode} No clear hits to snap to.`;
+    const ms = Math.round(Math.abs(grid.late) * 1000);
+    return `${pace}${wrongMode} ${ms < 5 ? "Your taps are on time." : `You tap ${ms} ms ${grid.late > 0 ? "late" : "early"}, corrected.`}`;
+  };
 
   const togglePlay = () => (audio.paused ? void audio.play() : audio.pause());
   const seek = (t: number) => {
@@ -131,26 +187,47 @@ export function TempoStep(props: TempoStepProps) {
   };
   const markDownbeat = (t: number) => props.onDownbeat(Math.max(0, t).toFixed(3));
 
-  // Metronome on the grid while playing: tick when the play position crosses a beat.
-  let lastBeat: number | null = null;
-  const tick = (accent: boolean) => {
-    audioCtx ??= new AudioContext();
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
+  // Metronome on the grid while playing: the beats of the next moment are scheduled on the audio clock.
+  let clicks: OscillatorNode[] = [];
+  let clickedTo = 0;
+  const clickAt = (when: number, accent: boolean) => {
+    const ctx = audioCtx!;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
     osc.frequency.value = accent ? 1600 : 1050;
-    gain.gain.setValueAtTime(0.25, audioCtx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.05);
-    osc.connect(gain).connect(audioCtx.destination);
-    osc.start();
-    osc.stop(audioCtx.currentTime + 0.05);
+    gain.gain.setValueAtTime(0.25, when);
+    gain.gain.exponentialRampToValueAtTime(0.001, when + 0.05);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(when);
+    osc.stop(when + 0.05);
+    osc.onended = () => (clicks = clicks.filter((c) => c !== osc));
+    clicks.push(osc);
+  };
+  const dropClicks = () => {
+    for (const c of clicks) c.stop();
+    clicks = [];
+    clickedTo = 0;
+  };
+  const scheduleClicks = () => {
+    const now = songNow();
+    const from = Math.max(now, clickedTo);
+    const to = now + CLICK_AHEAD_S;
+    clickedTo = to;
+    const g = grid();
+    if (!click() || g === null || (lastTap !== null && performance.now() - lastTap.wall < CLICK_REST_MS)) return;
+    audioCtx ??= new AudioContext();
+    for (let i = floorIndex(g.times, from) + 1; i < g.times.length && g.times[i]! <= to; i++) {
+      const k = i - g.first;
+      if (k >= 0) clickAt(audioCtx.currentTime + g.times[i]! - now, k % 4 === 0);
+    }
   };
 
   let raf = 0;
   const frame = () => {
     setTime(audio.currentTime);
-    const b = beatAt(audio.currentTime);
-    if (click() && b !== null && lastBeat !== null && b !== lastBeat && b >= 0) tick(b % 4 === 0);
-    lastBeat = b;
+    // The media clock and the wall clock can part (a stall, a busy machine).
+    if (Math.abs(songNow() - audio.currentTime) > 0.06) anchorClock();
+    scheduleClicks();
     raf = requestAnimationFrame(frame);
   };
 
@@ -186,98 +263,69 @@ export function TempoStep(props: TempoStepProps) {
   const OVER_H = 26;
   /** `--tl-*` canvas colours; readTokens reads every stylesheet, so only on a theme or accent change. */
   const palette = createMemo(() => (swState.theme(), swState.accent(), readTokens("--tl-")));
+  /** Colours the `--tl-*` tokens have none for: each must read on that theme's waveform background. */
+  const marks = () =>
+    swState.isDark()
+      ? { bar: "rgba(255,195,90,0.9)", beat: "rgba(111,182,255,0.45)", number: "#ffc35a", bar1: "#ffb703", change: "#e879f9" }
+      : { bar: "rgba(202,118,8,0.95)", beat: "rgba(0,103,192,0.4)", number: "#92400e", bar1: "#d97706", change: "#c026d3" };
 
   createEffect(() => {
     const w = width();
     const t = time();
     const peaks = props.peaks;
     const g = grid();
-    const ch = parsed().changes;
+    const ch = changesUsed();
     const d = downbeatNum();
-    const dpr = window.devicePixelRatio || 1;
     const tl = palette();
-    for (const [c, h] of [[canvas, DETAIL_H], [overview, OVER_H]] as const) {
-      c.width = Math.floor(w * dpr);
-      c.height = Math.floor(h * dpr);
-      c.style.width = `${w}px`;
-      c.style.height = `${h}px`;
-    }
+    const mk = marks();
 
     // Detail: VIEW_SEC around the play position
-    const ctx = canvas.getContext("2d")!;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const ctx = fitCanvas(canvas, w, DETAIL_H);
     ctx.fillStyle = tl.bg!;
     ctx.fillRect(0, 0, w, DETAIL_H);
     const v0 = t - VIEW_SEC / 2;
     const x = (s: number) => ((s - v0) / VIEW_SEC) * w;
     if (peaks) {
       ctx.fillStyle = tl.waveMix!;
-      const mid = DETAIL_H / 2 + 8;
-      for (let px = 0; px < w; px++) {
-        const t0 = v0 + (px / w) * VIEW_SEC;
-        const t1 = v0 + ((px + 1) / w) * VIEW_SEC;
-        if (t1 <= 0 || t0 * TEMPO_PEAKS_PER_SEC >= peaks.length) continue;
-        const a = Math.max(0, Math.floor(t0 * TEMPO_PEAKS_PER_SEC));
-        const b = Math.min(peaks.length, Math.max(a + 1, Math.floor(t1 * TEMPO_PEAKS_PER_SEC)));
-        let m = 0;
-        for (let i = a; i < b; i++) if (peaks[i]! > m) m = peaks[i]!;
-        const h = m * (DETAIL_H / 2 - 14);
-        ctx.fillRect(px, mid - h, 1, h * 2);
-      }
+      drawPeaks(ctx, peaks, TEMPO_PEAKS_PER_SEC, v0, v0 + VIEW_SEC, w, DETAIL_H / 2 + 8, DETAIL_H / 2 - 14);
     }
     if (g !== null) {
       for (let i = Math.max(0, floorIndex(g.times, v0)); i < g.times.length && g.times[i]! <= v0 + VIEW_SEC; i++) {
         const k = i - g.first;
         const bx = Math.round(x(g.times[i]!)) + 0.5;
         const bar = ((k % 4) + 4) % 4 === 0;
-        ctx.strokeStyle = bar ? "rgba(255,195,90,0.9)" : "rgba(111,182,255,0.45)";
+        ctx.strokeStyle = bar ? mk.bar : mk.beat;
         ctx.lineWidth = bar ? 2 : 1;
         ctx.beginPath();
         ctx.moveTo(bx, 16);
         ctx.lineTo(bx, DETAIL_H);
         ctx.stroke();
         if (bar && k >= 0) {
-          ctx.fillStyle = "#ffc35a";
+          ctx.fillStyle = mk.number;
           ctx.font = "600 10px 'Segoe UI', sans-serif";
           ctx.fillText(String(k / 4 + 1), bx + 3, 12);
         }
       }
     }
-    // The grid the taps give (song clock only), every 4th beat from the first tap heavier, and the taps themselves
+    // The taps, where they were put: filled when on a hit of the song
     const run = tapRun();
-    const tf = tapFit();
-    if (run.clock === "song") {
-      const green = tl.clipPinned!;
-      if (tf !== null && tf.period > 60 / (MAX_BPM * 2)) {
-        ctx.setLineDash([3, 3]);
-        for (let k = Math.ceil((v0 - tf.origin) / tf.period); tf.origin + k * tf.period <= v0 + VIEW_SEC; k++) {
-          const bx = Math.round(x(tf.origin + k * tf.period)) + 0.5;
-          const bar = ((k % 4) + 4) % 4 === 0;
-          ctx.strokeStyle = green;
-          ctx.globalAlpha = bar ? 0.95 : 0.55;
-          ctx.lineWidth = bar ? 2 : 1;
-          ctx.beginPath();
-          ctx.moveTo(bx, 16);
-          ctx.lineTo(bx, DETAIL_H);
-          ctx.stroke();
-        }
-        ctx.globalAlpha = 1;
-        ctx.setLineDash([]);
-      }
-      ctx.fillStyle = green;
-      for (const p of run.taps) {
-        const px = x(p.t);
-        if (px < -6 || px > w + 6) continue;
-        ctx.beginPath();
-        ctx.moveTo(px, DETAIL_H - 9);
-        ctx.lineTo(px - 5, DETAIL_H);
-        ctx.lineTo(px + 5, DETAIL_H);
-        ctx.fill();
-      }
+    const taps = run?.clock === "song" ? (runGrid()?.taps ?? run.taps.map((at) => ({ at, snapped: false }))) : (props.tapped?.taps ?? props.taps.map((at) => ({ at, snapped: false })));
+    ctx.fillStyle = ctx.strokeStyle = tl.clipPinned!;
+    ctx.lineWidth = 1.25;
+    for (const p of taps) {
+      const px = x(p.at);
+      if (px < -6 || px > w + 6) continue;
+      ctx.beginPath();
+      ctx.moveTo(px, DETAIL_H - 9);
+      ctx.lineTo(px - 5, DETAIL_H - 1);
+      ctx.lineTo(px + 5, DETAIL_H - 1);
+      ctx.closePath();
+      if (p.snapped) ctx.fill();
+      ctx.stroke();
     }
     ctx.setLineDash([4, 3]);
-    ctx.strokeStyle = "#e879f9";
-    ctx.fillStyle = "#e879f9";
+    ctx.strokeStyle = mk.change;
+    ctx.fillStyle = mk.change;
     ctx.lineWidth = 1.5;
     ctx.font = "600 10px 'Segoe UI', sans-serif";
     for (const c of ch) {
@@ -292,7 +340,7 @@ export function TempoStep(props: TempoStepProps) {
     ctx.setLineDash([]);
     if (d !== null) {
       const fx = x(d);
-      ctx.fillStyle = "#ffb703";
+      ctx.fillStyle = mk.bar1;
       ctx.fillRect(fx - 1, 0, 3, DETAIL_H);
       ctx.beginPath();
       ctx.moveTo(fx + 2, 0);
@@ -304,20 +352,13 @@ export function TempoStep(props: TempoStepProps) {
     ctx.fillRect(Math.round(w / 2), 0, 1.5, DETAIL_H);
 
     // Overview: whole song, the detail window, the play position
-    const o = overview.getContext("2d")!;
-    o.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const o = fitCanvas(overview, w, OVER_H);
     o.fillStyle = tl.overviewBg!;
     o.fillRect(0, 0, w, OVER_H);
     const total = songEnd();
     if (peaks && total > 0) {
       o.fillStyle = tl.waveMix!;
-      for (let px = 0; px < w; px++) {
-        const a = Math.floor((px / w) * peaks.length);
-        const b = Math.max(a + 1, Math.floor(((px + 1) / w) * peaks.length));
-        let m = 0;
-        for (let i = a; i < b; i++) if (peaks[i]! > m) m = peaks[i]!;
-        o.fillRect(px, OVER_H / 2 - m * 11, 1, m * 22);
-      }
+      drawPeaks(o, peaks, TEMPO_PEAKS_PER_SEC, 0, peaks.length / TEMPO_PEAKS_PER_SEC, w, OVER_H / 2, 11);
       const vx = (v0 / total) * w;
       const vw = Math.max(6, (VIEW_SEC / total) * w);
       o.fillStyle = tl.overviewBorder!;
@@ -330,36 +371,69 @@ export function TempoStep(props: TempoStepProps) {
       o.fillStyle = tl.playhead!;
       o.fillRect((t / total) * w, 0, 1.5, OVER_H);
       if (d !== null) {
-        o.fillStyle = "#ffb703";
+        o.fillStyle = mk.bar1;
         o.fillRect((d / total) * w, 0, 2, OVER_H);
       }
-      o.fillStyle = "#e879f9";
+      o.fillStyle = mk.change;
       for (const c of ch) o.fillRect((c.at / total) * w, 0, 2, OVER_H);
     }
   });
 
-  // ── Detail interaction: drag = scroll, click = go there, double-click = downbeat, drag the flag = move downbeat ──
-  let drag: { kind: "pan" | "flag"; x0: number; t0: number; moved: boolean } | null = null;
+  // ── Detail interaction: drag = scroll, click = go there, double-click = downbeat, drag the flag = move downbeat, drag a bar line =
+  // the tempo that puts it there ──
+  interface BarDrag {
+    /** Where the bar was, and the tempo it was at. */
+    from: number;
+    bpm: number;
+    changes: ReturnType<typeof changesUsed>;
+    rows: TempoRow[];
+  }
+  let drag: { kind: "pan" | "flag" | "bar"; x0: number; t0: number; moved: boolean; bar: BarDrag | null } | null = null;
   const tAtX = (px: number) => time() - VIEW_SEC / 2 + (px / width()) * VIEW_SEC;
+  const near = (t: number, px: number) => Math.abs(((t - (time() - VIEW_SEC / 2)) / VIEW_SEC) * width() - px) < 7;
+  const onFlag = (px: number) => downbeatNum() !== null && near(downbeatNum()!, px);
+  /** The bar line under the pointer that sets a tempo when dragged. Tapped bars are where the song has them, so they stay. */
+  const barAtX = (px: number): number | null => {
+    const g = grid();
+    if (g === null || props.bars.length > 0) return null;
+    for (let i = ((g.first % 4) + 4) % 4; i < g.times.length; i += 4) {
+      const t = g.times[i]!;
+      if (near(t, px) && tempoOfDraggedBeat(downbeatNum()!, bpmNum(), changesUsed(), t, t)) return t;
+    }
+    return null;
+  };
+  const dragBar = (b: BarDrag, to: number) => {
+    const fit = tempoOfDraggedBeat(downbeatNum()!, b.bpm, b.changes, b.from, to);
+    if (!fit) return;
+    // A whole number when the pointer cannot tell it from the exact one.
+    const next = tempoOfDraggedBeat(downbeatNum()!, b.bpm, b.changes, b.from, to + VIEW_SEC / width());
+    const whole = Math.round(fit.bpm);
+    const bpm = next && Math.abs(whole - fit.bpm) <= Math.abs(next.bpm - fit.bpm) ? String(whole) : fit.bpm.toFixed(3);
+    if (fit.change < 0) props.onBpm(bpm);
+    else {
+      const at = b.changes[fit.change]!.at;
+      props.onChanges(b.rows.map((r) => (Number(r.at) === at ? { ...r, bpm } : r)));
+    }
+  };
   const onDown = (e: PointerEvent) => {
-    const px = e.offsetX;
-    const d = downbeatNum();
-    const onFlag = d !== null && Math.abs(((d - (time() - VIEW_SEC / 2)) / VIEW_SEC) * width() - px) < 8;
-    drag = { kind: onFlag ? "flag" : "pan", x0: e.clientX, t0: time(), moved: false };
+    const from = onFlag(e.offsetX) ? null : barAtX(e.offsetX);
+    const bar = from === null ? null : { from, bpm: bpmNum(), changes: changesUsed(), rows: props.changes };
+    if (bar) audio.pause(); // the view follows the play position, and the bar has to stay under the pointer
+    drag = { kind: onFlag(e.offsetX) ? "flag" : bar ? "bar" : "pan", x0: e.clientX, t0: time(), moved: false, bar };
     canvas.setPointerCapture(e.pointerId);
   };
   const onMove = (e: PointerEvent) => {
-    const d = downbeatNum();
-    const onFlag = d !== null && Math.abs(((d - (time() - VIEW_SEC / 2)) / VIEW_SEC) * width() - e.offsetX) < 8;
-    canvas.style.cursor = drag?.kind === "pan" ? "grabbing" : onFlag || drag?.kind === "flag" ? "ew-resize" : "grab";
+    const resize = drag ? drag.kind !== "pan" : onFlag(e.offsetX) || barAtX(e.offsetX) !== null;
+    canvas.style.cursor = resize ? "ew-resize" : drag ? "grabbing" : "grab";
     if (!drag) return;
     const dx = e.clientX - drag.x0;
     if (Math.abs(dx) > 2) drag.moved = true;
     if (drag.kind === "pan") seek(drag.t0 - (dx / width()) * VIEW_SEC);
-    else markDownbeat(tAtX(e.offsetX));
+    else if (drag.kind === "flag") markDownbeat(tAtX(e.offsetX));
+    else if (drag.moved) dragBar(drag.bar!, drag.bar!.from + (dx / width()) * VIEW_SEC);
   };
   const onUp = (e: PointerEvent) => {
-    if (drag && !drag.moved && drag.kind === "pan") seek(tAtX(e.offsetX));
+    if (drag && !drag.moved && drag.kind !== "flag") seek(tAtX(e.offsetX));
     drag = null;
   };
 
@@ -399,11 +473,15 @@ export function TempoStep(props: TempoStepProps) {
           raf = requestAnimationFrame(frame);
         }}
         onPlaying={anchorClock}
-        onSeeked={anchorClock}
+        onSeeked={() => {
+          anchorClock();
+          dropClicks();
+        }}
         onRateChange={anchorClock}
         onPause={() => {
           setPlaying(false);
           cancelAnimationFrame(raf);
+          dropClicks();
         }}
         onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
       />
@@ -428,10 +506,10 @@ export function TempoStep(props: TempoStepProps) {
         <div class="daw-beat-lights">
           <For each={[0, 1, 2, 3]}>{(i) => <span class="daw-beat-light" classList={{ "daw-beat-light--on": lightBeat() === i, "daw-beat-light--one": i === 0 }}>{i + 1}</span>}</For>
         </div>
-        <button class="win-button" classList={{ active: click() }} title="Click on the grid while playing" onClick={(e) => { setClick(!click()); e.currentTarget.blur(); }}>
+        <button class="win-button" classList={{ active: click() }} title="Click on the grid while playing (silent while you tap)" onClick={(e) => { setClick(!click()); e.currentTarget.blur(); }}>
           <i class="bi bi-bell-fill" /> Click
         </button>
-        <span class="daw-wizard-note daw-tempo-hint">Drag the waveform or the bar below it to scroll · click to jump · double-click to put beat 1 there</span>
+        <span class="daw-wizard-note daw-tempo-hint">Drag to scroll · click to jump · double-click to put beat 1 there</span>
       </div>
 
       <div class="daw-tempo-cards">
@@ -442,38 +520,50 @@ export function TempoStep(props: TempoStepProps) {
             <span class="daw-tap-key">Space</span>
           </button>
           <div class="daw-tap-readout">
-            <div class="daw-tap-bpm">{tapFit() ? tapFit()!.bpm.toFixed(2) : "—"}</div>
+            <div class="daw-tap-bpm">{shown().grid ? (props.follow && !tapRun() && drifts(shown().grid!) ? shown().grid!.bpm.toFixed(1) : shown().grid!.steadyBpm) : "—"}</div>
             <div class="daw-tap-meta">
-              {tapRun().taps.length} tap{tapRun().taps.length === 1 ? "" : "s"}
-              <Show when={tapFit() && tapRun().taps.length >= 4}>
-                {` · ±${tapFit()!.bpmError.toFixed(2)}`}
-                <span classList={{ "daw-ok": tapFit()!.jitter < 0.04, "daw-warn": tapFit()!.jitter >= 0.04 }}>
-                  {tapFit()!.jitter < 0.04 ? " · steady" : " · keep tapping"}
-                </span>
-              </Show>
+              {shown().count} tap{shown().count === 1 ? "" : "s"}
+              <Show when={shown().grid}>{(g) => ` · ±${g().error.toFixed(2)}`}</Show>
+              <div>{advice()}</div>
             </div>
-            <div class="daw-tap-dots" title="Each bar is one tap interval against the measured beat; even bars mean steady tapping">
-              <For each={tapDots()}>{(r) => <span class="daw-tap-dot" style={{ height: `${Math.min(30, Math.max(3, r * 15))}px` }} />}</For>
+            <div class="daw-tap-plot" role="img" aria-label="How early or late each tap was" title="Each dot is a tap: above the line early, below it late. Filled: on a hit of the song.">
+              <For each={tapPlot()}>{(p) => <span classList={{ "daw-tap-plot--snapped": p.snapped }} style={{ top: `${50 + (p.ms / plotRange()) * 42}%` }} />}</For>
             </div>
+          </div>
+          <div class="daw-field">
+            <span>The song</span>
+            <button class="win-button ds-btn-sm" classList={{ active: props.follow && !props.exact }} aria-pressed={props.follow && !props.exact} disabled={props.exact} title="Every tapped bar is put where the song has it: for live music and other songs that drift" onClick={() => props.onFollow(true)}>
+              Follow the song
+            </button>
+            <button class="win-button ds-btn-sm" classList={{ active: !props.follow || props.exact }} aria-pressed={!props.follow || props.exact} title="One tempo from the first to the last bar" onClick={() => props.onFollow(false)}>
+              One BPM
+            </button>
+            <button class="win-button ds-btn-sm" classList={{ active: props.snap }} aria-pressed={props.snap} title="Put the taps on the drum hits and notes of the song" onClick={() => props.onSnap(!props.snap)}>
+              <i class="bi bi-magnet-fill" /> Snap to hits
+            </button>
           </div>
           <div class="daw-field">
             <span>BPM</span>
             <input class="daw-num" value={props.bpm} onInput={(e) => props.onBpm(e.currentTarget.value)} />
-            <button class="win-button ds-btn-sm" title="Half tempo" onClick={() => bpmNum() > 0 && props.onBpm((bpmNum() / 2).toFixed(2))}>×½</button>
-            <button class="win-button ds-btn-sm" title="Double tempo" onClick={() => bpmNum() > 0 && props.onBpm((bpmNum() * 2).toFixed(2))}>×2</button>
+            <button class="win-button ds-btn-sm" title="Half tempo" onClick={() => props.onScale(0.5)}>×½</button>
+            <button class="win-button ds-btn-sm" title="Double tempo" onClick={() => props.onScale(2)}>×2</button>
             <button class="win-button ds-btn-sm" title="Clear the taps (R)" onClick={resetTaps}>Reset</button>
           </div>
           <p class="daw-wizard-note">
-            Tap along with the beat while the song plays; every tap counts, so keep tapping until the ± is small. A skipped beat is fine. The green
-            lines are the grid your taps give (heavier every 4th beat from your first tap). The beat tracker needs the tempo within about ±12 %.
-            Tapping sets {tapTargetLabel()}.
+            Tap along while the song plays; the click comes in when you stop, so you can check the grid. The first tap is beat 1 unless you set the
+            first downbeat yourself. A skipped beat is fine; to correct a part, go back and tap over it. Tapping sets {tapTargetLabel()}.
+          </p>
+          <p class="daw-wizard-note">
+            <Show when={props.bars.length > 0} fallback="Without tapping: type a rough BPM, set beat 1, then drag a gold bar line onto the music. The further it is from beat 1, the finer the tempo.">
+              {props.bars.length} bar{props.bars.length === 1 ? " follows" : "s follow"} your taps, and the beat tracker keeps to them. After your last tap it follows the music by itself.
+            </Show>
           </p>
         </section>
 
         <section class="daw-tempo-card">
           <header class="daw-section-title">First downbeat (optional)</header>
           <p class="daw-wizard-note">
-            Beat <b>1</b> of the first full bar. It decides which beat counts as "1"; without it the tracker guesses. Play, and press <kbd>D</kbd> on the
+            Beat <b>1</b> of the first full bar. It decides which beat counts as "1"; your first tap sets it, and without either the tracker guesses. To set it yourself, play and press <kbd>D</kbd> on the
             first strong beat, or double-click the waveform there; drag the gold flag to fine-tune.
           </p>
           <div class="daw-btn-row">

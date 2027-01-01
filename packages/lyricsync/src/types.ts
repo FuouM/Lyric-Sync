@@ -28,10 +28,15 @@ export interface LyricWord {
   phones?: string[];
 }
 
+/** Earliest and latest rough start of a line in seconds; null where nothing is known. A strong hint, not a pin. */
+export type StartWindow = [number | null, number | null];
+
 export interface LyricLine {
   /** 0-based line index in the song; stable identity used by anchors. */
   index: number;
   section?: string;
+  /** Roughly when the line starts, from the times marked on the section headers around it. */
+  startsIn?: StartWindow;
   text: string;
   words: LyricWord[];
 }
@@ -169,6 +174,8 @@ export interface SolveInput {
   sliced: Record<number, SlicedAlignment>;
   weights: WeightBundle;
   options?: SolveOptions;
+  /** Rough start of each line, by line index (LyricLine.startsIn). */
+  startWindows?: Array<StartWindow | undefined>;
 }
 
 export interface BoundaryReview {

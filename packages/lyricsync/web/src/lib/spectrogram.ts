@@ -28,7 +28,7 @@ const MEL_HI = mel(MAX_HZ);
 export const spectrogramY = (hz: number): number => (mel(hz) - MEL_LO) / (MEL_HI - MEL_LO);
 
 /** In-place radix-2 FFT of a fixed power-of-two size. */
-function createFft(n: number): (re: Float32Array, im: Float32Array) => void {
+export function createFft(n: number): (re: Float32Array, im: Float32Array) => void {
   const rev = new Uint32Array(n);
   for (let i = 1; i < n; i++) rev[i] = (rev[i >> 1]! >> 1) | (i & 1 ? n >> 1 : 0);
   const cos = Float32Array.from({ length: n / 2 }, (_, i) => Math.cos((2 * Math.PI * i) / n));

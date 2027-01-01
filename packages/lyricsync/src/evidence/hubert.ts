@@ -14,6 +14,7 @@ import type {
   LyricsDefinition,
   LyricWord,
   Posteriorgram,
+  StartWindow,
 } from '../types.ts';
 import { HubertG2P } from '../lyrics/g2p.ts';
 import { AlignmentDecoder, type DecodedWord } from './decoder.ts';
@@ -523,6 +524,11 @@ export class HubertAligner {
     const { phSeq, wordSeq, phIdxToWordIdx } = this.g2p.g2pWords(flatWords.map((x) => x.word));
     const { frameLogits, edgeLogits } = await this.stitchChunkedLogits(audioSamples);
     const wavLength = audioSamples.length / this.sampleRate;
+    const wordWindows = new Map<number, StartWindow>();
+    flatWords.forEach(({ li }, wi) => {
+      const window = definition.lines[li]!.startsIn;
+      if (window && (wi === 0 || flatWords[wi - 1]!.li !== li)) wordWindows.set(wi, window);
+    });
     const { words: decodedWords } = this.decoder.decode(
       frameLogits,
       edgeLogits,
@@ -530,7 +536,8 @@ export class HubertAligner {
       phSeq,
       wordSeq,
       phIdxToWordIdx,
-      true
+      true,
+      wordWindows
     );
 
     for (const w of decodedWords) {

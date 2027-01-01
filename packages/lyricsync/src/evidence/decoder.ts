@@ -1,6 +1,12 @@
 // packages/lyricsync/src/evidence/decoder.ts
 // CTC Viterbi forced alignment decoder with fractional edge boundary interpolation.
 
+import { startMissSec } from '../start-window.ts';
+import type { StartWindow } from '../types.ts';
+
+/** Log-probability lost per second that a word starts outside its rough window. */
+const WINDOW_MISS_PER_SEC = 10;
+
 export interface DecodedPhoneme {
   text: string;
   start: number;
@@ -45,7 +51,9 @@ export class AlignmentDecoder {
     phSeq: string[],
     wordSeq: string[],
     phIdxToWordIdx: number[],
-    ignoreSp = true
+    ignoreSp = true,
+    /** Rough start windows by word index. */
+    wordWindows: ReadonlyMap<number, StartWindow> = new Map()
   ): { words: DecodedWord[]; totalConfidence: number } {
     const vocabSize = this.vocabSize;
     const stride = phEdgeLogits.length;
@@ -133,6 +141,14 @@ export class AlignmentDecoder {
       notEdgeProbLog[t] = Math.log(1.0 - (edgeProb[t] ?? 0) + 1e-6);
     }
 
+    /** The window of each phone that starts a word with one. */
+    const windowOf: Array<StartWindow | undefined> = new Array(S).fill(undefined);
+    if (wordWindows.size > 0) {
+      for (let s = 0; s < S; s++) {
+        if (s === 0 || phIdxToWordIdx[s - 1] !== phIdxToWordIdx[s]) windowOf[s] = wordWindows.get(phIdxToWordIdx[s]!);
+      }
+    }
+
     const maxIndices = new Int8Array(S);
     const tFactor = T / S;
 
@@ -145,13 +161,16 @@ export class AlignmentDecoder {
       for (let s = 0; s < S; s++) {
         const p1 = dp[prev + s]! + probLog[cur + s]! + notEdgeLogT;
 
-        const p2 = s > 0 ? dp[prev + s - 1]! + probLog[cur + s - 1]! + edgeLogT + currPhMaxProbLog[s - 1]! * tFactor : -Infinity;
+        const window = windowOf[s];
+        const miss = window === undefined ? 0 : WINDOW_MISS_PER_SEC * startMissSec(window, t * this.frameLength);
+
+        const p2 = s > 0 ? dp[prev + s - 1]! + probLog[cur + s - 1]! + edgeLogT + currPhMaxProbLog[s - 1]! * tFactor - miss : -Infinity;
 
         let p3 = -Infinity;
         if (s >= prob3PadLen) {
           const idx = Math.min(S - 1, Math.max(0, s - prob3PadLen + 1));
           if (idx >= S - 1 || phSeqId[idx] === 0) {
-            p3 = dp[prev + s - prob3PadLen]! + probLog[cur + s - prob3PadLen]! + edgeLogT + currPhMaxProbLog[s - prob3PadLen]! * tFactor;
+            p3 = dp[prev + s - prob3PadLen]! + probLog[cur + s - prob3PadLen]! + edgeLogT + currPhMaxProbLog[s - prob3PadLen]! * tFactor - miss;
           }
         }
 

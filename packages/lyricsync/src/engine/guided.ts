@@ -527,7 +527,7 @@ export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: Bounda
       fullBase.map((l, i) => getBoundaryTimes(linePins[i]!.isAnchored ? input.sliced[i]!.base : l)),
       (fullCombined ?? []).map((l, i) => getBoundaryTimes(linePins[i]!.isAnchored ? input.sliced[i]!.combined ?? l : l)),
     ];
-    globalBoundaryTimes(consensus, boundary, posteriors, nucleusFor, opinions, pins)?.forEach((times, i) => {
+    globalBoundaryTimes(consensus, boundary, posteriors, nucleusFor, opinions, pins, {}, input.startWindows)?.forEach((times, i) => {
       consensus[i] = writeBoundaryTimes(consensus[i]!, times);
       pinLineBoundaries(consensus[i]!, pins[i]!);
     });

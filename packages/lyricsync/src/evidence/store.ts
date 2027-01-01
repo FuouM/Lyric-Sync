@@ -23,6 +23,7 @@ import type {
   ConsensusNote,
   Language,
   SongEvidence,
+  StartWindow,
 } from '../types.ts';
 import { loadAudioFile } from '../audio/audio.ts';
 import { createNucleusResolver } from './nucleus.ts';
@@ -58,9 +59,11 @@ interface NotesJson {
 interface AlignmentsJson {
   fullBase: ConsensusLine[];
   fullCombined: ConsensusLine[] | null;
+  /** The rough start windows the lines were aligned with (startWindowsOf), when there were any. */
+  startWindows?: Array<StartWindow | undefined>;
 }
 
-export function saveEvidence(dir: string, evidence: SongEvidence, options: { audioKey?: string } = {}): void {
+export function saveEvidence(dir: string, evidence: SongEvidence, options: { audioKey?: string; startWindows?: Array<StartWindow | undefined> } = {}): void {
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
@@ -96,6 +99,7 @@ export function saveEvidence(dir: string, evidence: SongEvidence, options: { aud
   const alignments: AlignmentsJson = {
     fullBase: evidence.fullBase,
     fullCombined: evidence.fullCombined,
+    ...(options.startWindows ? { startWindows: options.startWindows } : {}),
   };
 
   fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 2), 'utf8');
