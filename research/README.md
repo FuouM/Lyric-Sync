@@ -148,7 +148,27 @@ Not tried: the unused GTSinger recordings (about 8 h English, 5 h Japanese), pit
 
 A finer boundary grid does not help by itself: the boundary model's curve resampled to 20, 5 and 2.5 ms gives 58.5, 58.1 and 58.1 ms on the held-out songs, against 58.2 ms at its own 10 ms.
 
-### Whisper tiny with a trained connector: 18 MB and the same timing in English
+### Whisper tiny or TinyASR behind a connector, trained on clean data
+
+The next section tests a ready-made file of unknown training data. Here both connectors are trained by us on the same vocals, none of them a test song: the loudest minute of 80 MUSDB18 training songs and 41 minutes of GTSinger's Japanese singing (`encoder/stitch_data.py`), 1200 steps, about 6 minutes each on 6 CPU threads (`encoder/stitch_cpu.py encoder/stitch_encoder.py ...`). The front encoders and the heads stay frozen. Nothing pinned, prepared on the CPU, each error capped at 1 s:
+
+| Songs | Shipped encoder (109 MB) | Whisper tiny (18 MB) | TinyASR English (75 MB) |
+|---|---|---|---|
+| 2 annotated | 20.6 ms | 20.3 ms | 21.5 ms |
+| 23 MUSDB tuning songs | 78.9 ms | 78.9 ms (-5.0 to +6.7) | 74.8 ms (-8.6 to -0.1) |
+| 22 MUSDB held-out songs | 58.2 ms | 57.7 ms (-4.5 to +4.2) | 60.1 ms (-5.1 to +11.1) |
+| meltdown (Japanese, Vocaloid, timed from its VSQ) | 32.3 ms | 35.4 ms | 31.7 ms |
+| meltdown, line ends | 27.5 ms | 92.4 ms | 74.0 ms |
+| suika_retro (Japanese) | 24.6 ms | 24.3 ms | 25.7 ms |
+| 10 Ritsu songs (Japanese, synthetic voice) | 6.6 ms | 6.75 ms (-0.3 to +0.5) | 7.5 ms (+0.3 to +1.7) |
+
+- Neither differs clearly from the shipped encoder on the held-out songs. TinyASR gains on the tuning songs and not on the held-out ones, where PR_Happy_Daze goes from 93 to 514 ms.
+- Both end some lines of meltdown wrongly. Not explained yet.
+- The TinyASR file also gives the output that the English lyrics draft needs, whose own encoder is 72 MB. The app does not use that yet.
+- Not tested: pinned lines, the GPU.
+- `stitch_encoder.py` held all the data in float32 (10 GB, which made the machine swap: 2.6 s a step). It now stays in float16: 6 GB and 0.3 s a step.
+
+### A ready-made Whisper tiny file: 18 MB and the same timing in English
 
 A frozen Whisper tiny encoder behind a small connector that is trained to give the shared encoder's outputs to the frozen heads. The file replaces `hubert-base/encoder.onnx` as it is. Nothing pinned, prepared on the CPU, each error capped at 1 s:
 
@@ -158,6 +178,7 @@ A frozen Whisper tiny encoder behind a small connector that is trained to give t
 | 23 MUSDB tuning songs | 78.9 ms | 76.7 ms (13 better, 9 worse) |
 | 22 MUSDB held-out songs | 58.2 ms | 58.9 ms (14 better, 7 worse; change -2.9 to +5.7) |
 | suika_retro (Japanese, 1 song) | 25.3 ms | 25.1 ms |
+| meltdown (Japanese, 1 song) | 32.3 ms | 37.2 ms |
 | 10 Ritsu songs (Japanese, synthetic voice) | 6.6 ms | 8.4 ms (10 worse) |
 | 30 s of audio on 6 CPU threads | 1.77 s | 0.26 s |
 
@@ -166,7 +187,7 @@ A frozen Whisper tiny encoder behind a small connector that is trained to give t
 - Single songs still move: The_Sunshine_Garcia_Band 152 -> 241 ms and Motor_Tapes 47 -> 92 ms worse, Timboz 129 -> 86 ms better.
 - Without HarmoF0 (shipped encoder) the MUSDB songs gain 1.2 and 1.8 ms and the annotated songs lose 1.8 ms: the same as before, kept.
 
-`quick_evidence.ts` takes `DEVICE=cpu` (about 6.5 s per song with this encoder) and `MANIFEST=`; `japanese_screen.ts` takes `COPY=`.
+`quick_evidence.ts` takes `DEVICE=cpu` (about 6.5 s per song with this encoder) and `MANIFEST=`; `japanese_screen.ts` takes `COPY=`. It now leaves out syllables marked as not calibrated, which is why suika_retro reads 24.6 ms in the section above and 25.3 ms here.
 
 ### Solver ideas that did not hold on the held-out songs
 
