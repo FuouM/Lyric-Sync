@@ -9,21 +9,15 @@
       "size": 82539090
     },
     {
-      "path": "packages/lyricsync/models/boundary/frames.encoder.onnx",
-      "asset": "lyricsync.boundary.frames.encoder.onnx",
-      "sha256": "709a7651c0112b254720231eb5b48829fdeb7beb7bd68ea557610e77d0551f3e",
-      "size": 112928240
-    },
-    {
-      "path": "packages/lyricsync/models/boundary/frames.recurrent.onnx",
-      "asset": "lyricsync.boundary.frames.recurrent.onnx",
-      "sha256": "ac1ed795afe5d00cefa6cd5b714b859569faa8c7d21903e730bdef55f871df67",
-      "size": 3997009
+      "path": "packages/lyricsync/models/boundary/head.onnx",
+      "asset": "lyricsync.boundary.head.onnx",
+      "sha256": "2bfaa244b01870e51ec5b2111864f5a9a0283a8dd06e054881c5876864926db3",
+      "size": 5641891
     },
     {
       "path": "packages/lyricsync/models/boundary/queries.onnx",
-      "asset": "lyricsync.boundary.queries.onnx",
-      "sha256": "17bc238b8b0d6f487e02fd1941f547c666d66f49141e03c46276a2e6b22c5cef",
+      "asset": "lyricsync.boundary.queries.v2.onnx",
+      "sha256": "67c907000834a9d5f549e4d1591c42d98c8539b996755a82c3f078308e30b683",
       "size": 356270
     },
     {
@@ -34,9 +28,9 @@
     },
     {
       "path": "packages/lyricsync/models/hubert-base/encoder.onnx",
-      "asset": "lyricsync.hubert-base.encoder.onnx",
-      "sha256": "eb1f837ff7f5337e1384ded7bf7e15837d9e18a2441db946aa6ea272f84d0fbc",
-      "size": 189356968
+      "asset": "lyricsync.hubert-base.encoder.v3.onnx",
+      "sha256": "c621a794e89cfbe9083b1e2bc80001dbc4a4d8b2d048bc2acb245242b79e40da",
+      "size": 109382569
     },
     {
       "path": "packages/lyricsync/models/hubert-base/heads.onnx",

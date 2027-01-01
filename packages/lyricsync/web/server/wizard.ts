@@ -4,7 +4,7 @@
 //
 // <songs>/<id>/
 //   project.json                       video project with only the song asset (assets.song.src = the mix)
-//   user_input/prompt.yaml             song and stem names, nearest_bpm, grid (fixed = exact BPM), tempo_changes, first_downbeat_s
+//   user_input/prompt.yaml             song and stem names, nearest_bpm, grid (fixed = exact BPM), tempo_changes, beat_pins, first_downbeat_s
 //   user_input/<mix>, user_input/stems/<vocal>
 //   user_input/lyrics.txt              the lyrics as typed;  user_input/lyrics.sync.json  the parsed lyrics contract
 //   generated/timing.ai.json           beat grid (beatsync)
@@ -16,7 +16,7 @@
 // The build is a pipeline of stages; a stage whose result exists is skipped, so a failed build resumes where it stopped.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { checkTempoChanges, computeFeatures, type TempoChange } from "../../../beatsync/src/index.ts";
+import { checkBeatPins, checkTempoChanges, computeFeatures, type BeatPin, type TempoChange } from "../../../beatsync/src/index.ts";
 import { songBeatsDocument } from "./beats.ts";
 import { inferenceDevice } from "./device.ts";
 import {
@@ -40,7 +40,7 @@ import {
 import type { BeatsDocument, ConsensusLine } from "../../src/index.ts";
 import { isRecord, isStringArray } from "../../src/guards.ts";
 import { dictionaryG2P, japaneseLyricsToRomaji, type KanaConversion } from "../../src/lyrics/index.ts";
-import { findSongDir, readPromptManifest, readSongPrompt, SONG_ID_RE, songDir, songFolderPaths, songInputs, type GridMode, type SongsRoots } from "../../src/song-folder.ts";
+import { findSongDir, readPromptManifest, readSongPrompt, SONG_ID_RE, songDir, songFolderPaths, songInputs, withBeatMap, type GridMode, type SongsRoots } from "../../src/song-folder.ts";
 
 export interface WizardJob {
   project: string;
@@ -136,6 +136,8 @@ export interface CreateInput {
   bpm: number;
   /** Tempo changes after the start of the song, increasing in time. */
   tempoChanges: TempoChange[];
+  /** Beats fixed by tapping along (see SongPrompt.beatPins); empty when none is. */
+  beatPins: BeatPin[];
   firstDownbeat: number | null;
   /** "fixed": exact BPM, beats at first downbeat + k * 60 / bpm without the beat tracker (tempo changes are kept but ignored). */
   grid: GridMode;
@@ -156,6 +158,7 @@ const safeName = (name: string, what: string) => {
 export function syncLines(parsed: ParsedLyrics) {
   return parsed.definition.lines.map((l, li) => ({
     ...(l.section ? { section: l.section } : {}),
+    ...(l.startsIn ? { startsIn: l.startsIn } : {}),
     text: l.text,
     words: l.words.map((w, wi) => {
       const join = parsed.sylJoin[li]![wi];
@@ -172,6 +175,7 @@ export async function createSong(songsRoot: string, input: CreateInput): Promise
   if (input.firstDownbeat !== null && !(input.firstDownbeat >= 0)) throw new Error("The first downbeat must be a time in seconds, 0 or more.");
   checkTempoChanges(input.bpm, input.tempoChanges);
   for (const c of input.tempoChanges) if (c.bpm < 40 || c.bpm > 260) throw new Error(`The tempo from ${c.at} s must be between 40 and 260 BPM.`);
+  checkBeatPins(input.beatPins);
   const dir = songDir(songsRoot, input.id);
   if (fs.existsSync(dir)) throw new Error(`${dir} already exists. Choose another id, or resume its build.`);
   const check = checkLyrics(input.lyrics, input.language, input.pronunciations);
@@ -190,7 +194,6 @@ export async function createSong(songsRoot: string, input: CreateInput): Promise
     `nearest_bpm: ${input.bpm}`,
     ...(input.grid === "fixed" ? ["grid: fixed"] : []),
     ...(input.firstDownbeat === null ? [] : [`first_downbeat_s: ${input.firstDownbeat}`]),
-    ...(input.tempoChanges.length === 0 ? [] : ["tempo_changes:", ...input.tempoChanges.flatMap((c) => [`  - at: ${c.at}`, `    bpm: ${c.bpm}`])]),
     "files:",
     `  song: ${yamlString(mixName)}`,
     "  lyrics: lyrics.txt",
@@ -199,7 +202,7 @@ export async function createSong(songsRoot: string, input: CreateInput): Promise
     `    vocal: ${yamlString(vocalName)}`,
     "",
   ].join("\n");
-  fs.writeFileSync(path.join(dir, "user_input", "prompt.yaml"), prompt, "utf8");
+  fs.writeFileSync(path.join(dir, "user_input", "prompt.yaml"), withBeatMap(prompt, input.bpm, input.tempoChanges, input.beatPins), "utf8");
   const parsed = parseLyricsText(input.lyrics, input.language, input.pronunciations);
   writeJson(path.join(dir, "user_input", "lyrics.sync.json"), { language: parsed.definition.language, lines: syncLines(parsed) });
   writeJson(path.join(dir, "project.json"), {
@@ -342,10 +345,10 @@ export function calibrationFromSolve(def: LyricsDefinition, solved: ConsensusLin
  * `lines` are the song's lyric lines in order; lines before the first header belong to no section.
  */
 export function sectionsFromOutline(outline: SectionOutline[], lines: Array<{ start: number; end: number }>, songEnd: number) {
-  const entries: Array<{ name: string; first: number; count: number }> = [];
+  const entries: Array<{ name: string; first: number; count: number; at?: number }> = [];
   let next = lines.length - outline.reduce((n, o) => n + o.lines, 0);
   for (const o of outline) {
-    entries.push({ name: o.name, first: next, count: o.lines });
+    entries.push({ name: o.name, first: next, count: o.lines, at: o.at });
     next += o.lines;
   }
   const starts = entries.map((e, k) => (e.count > 0 ? (k === 0 ? 0 : lines[e.first]!.start) : Number.NaN));
@@ -359,7 +362,12 @@ export function sectionsFromOutline(outline: SectionOutline[], lines: Array<{ st
     const prev = entries[k - 1];
     const gapStart = prev ? lines[prev.first + prev.count - 1]!.end : 0;
     const gapEnd = j < entries.length ? lines[entries[j]!.first]!.start : songEnd;
-    for (let m = k; m < j; m++) starts[m] = gapStart + ((gapEnd - gapStart) * (m - k)) / (j - k);
+    for (let m = k; m < j; m++) {
+      const even = gapStart + ((gapEnd - gapStart) * (m - k)) / (j - k);
+      // A rough time typed on the header beats an even share, as long as it lies in the gap.
+      const at = m === 0 ? undefined : entries[m]!.at;
+      starts[m] = at !== undefined && at < gapEnd && at >= (m > k ? starts[m - 1]! : gapStart) ? at : Math.max(even, m > k ? starts[m - 1]! : even);
+    }
     k = j;
   }
   const round = (t: number) => Number(t.toFixed(3));

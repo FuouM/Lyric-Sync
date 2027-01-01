@@ -4,24 +4,27 @@ The simple solver's vote-count chain ([simple.md](simple.md)) plus a trained **s
 
 ## The boundary model
 
-`models/boundary/` (`frames.encoder.onnx` + `frames.recurrent.onnx`, `queries.onnx`, `config.json`), run by `prepare` (about 5 s for a 3.2 min song on the GPU, about 20 s on the CPU). The frame model ships in two parts: the encoder runs on the GPU and the GRU part on the CPU (see [evidence.md](evidence.md)). On the CPU the two parts give exactly the output of the whole model. The output goes into the evidence (`boundary.bin`, `boundary.json`). The evidence key includes a fingerprint of the model, so after a model update `prepare` extracts the evidence of each workspace again (the first `prepare` after the update takes the full time).
+`models/boundary/` (`head.onnx`, `queries.onnx`, `config.json`), run by `prepare` (about 1 s for a 3.2 min song on the GPU, 1.4 s on the CPU). It is a small head on the speech encoder that the HuBERT aligners already run over the whole song (`models/hubert-base/encoder.onnx`, see [evidence.md](evidence.md)). The output goes into the evidence (`boundary.bin`, `boundary.json`). The evidence key includes a fingerprint of the model, so after a model update `prepare` extracts the evidence of each workspace again (the first `prepare` after the update takes the full time).
 
-- **Audio side** (the frame model): the vocal is resampled to 16 kHz with a band-limited (windowed-sinc) resampler and peak-normalised, then cut into fixed 26 s windows (20 s kept, 3 s of context either side). Each window goes through a frozen mHuBERT-147 backbone (its 13 hidden layers mixed with learned weights) and a log-mel front end, then a convolution and a two-layer bidirectional GRU. Out comes, at 100 frames per second, a 64-wide embedding and a context-free boundary logit.
+- **Audio side** (`head.onnx`): the encoder (chinese-hubert-base, frozen) runs on 30 s chunks that overlap by 2 s. Its third output, `encoder/boundary`, is a mix of its 13 hidden layers with weights learned for this head. The head joins that mix with a log-mel spectrogram of the same chunk (the vocal at 16 kHz, band-limited resampling, peak-normalised) and runs convolutions only. Out comes, at 100 frames per second, a 64-wide embedding and a context-free boundary logit. The log-mel level is the mean of the sung frames (within 40 dB of the loudest): a mean over all frames would shift with the silence in a chunk.
 - **Text side** (`queries.onnx`): each boundary is described by its phone context: the last two phones before it, the first three after it (`SIL` past a rest), the kind of boundary (line start, line end, word start, inside a word) and the language. English words are split into their sung syllables by maximal onset, the same rule the training labels follow. That description becomes a 64-wide query.
 - Score of boundary j at frame t: `embedding_t . query_j / 8 + logit_t`. Inside a boundary's candidate span (plus 0.1 s either side) a softmax over frames turns the scores into a distribution P.
 
-**Training**: GTSinger (English and Japanese studio singing, word- and phone-level labels), then fine-tuned on 40 songs of the Namine Ritsu Normal singing database (Japanese, hand-made phone labels; see below), targets at the **vowel onset** of each syllable. Fine-tuning started from the GTSinger checkpoint, with 30% of the training crops from Ritsu and 70% from GTSinger. The checkpoint was chosen by validation loss on GTSinger and Ritsu validation songs alone. The model never saw the annotated songs or the 10 Ritsu test songs used below. The training and benchmark code (`scripts/gtsinger/`, `scripts/ritsu/`, used in the commands below) lives in the research repository this package came from (probable-video-editor), not in this repository.
+**Training**: GTSinger (English and Japanese studio singing, word- and phone-level labels) and 40 songs of the Namine Ritsu Normal singing database (Japanese, hand-made phone labels; see below), targets at the **vowel onset** of each syllable; 20% of the labelled crops are from Ritsu. The previous boundary model (117 MB, on its own mHuBERT-147 backbone) was the teacher: the head also learns its probabilities and its frame embeddings, the latter on the vocals of the 100 MUSDB18 training songs too, without labels. The checkpoint with the lowest validation loss (GTSinger and Ritsu validation songs) was then trained 1,500 steps more with a loss that grows with the distance of a miss. The model never saw the annotated songs, the MUSDB18 test songs or the 10 Ritsu test songs used below. The training and benchmark code (`scripts/gtsinger/`, `scripts/ritsu/`, used in the commands below) lives in the research repository this package came from (probable-video-editor), not in this repository.
 
-**Weights**: the MatMul weights are stored as 8-bit integers (weight-only, blocks of 32 values with their own scale) and the other large weights as float16. Activations stay float32. That makes 117 MB instead of 394 MB, at no measurable cost. Measured on the previous (GTSinger-only) model:
+**Against the previous model**, each with its own solver constants and the same evidence otherwise, mean error in ms:
 
-| Frame model | Size | Anchored | Free |
-|---|---|---|---|
-| float32 | 394 MB | 16.47 | 23.46 |
-| float16 weights | 197 MB | 16.47 | 23.46 |
-| **int8 weights** (shipped) | **117 MB** | **16.49** | **23.47** |
-| int4 weights | 74 MB | 15.82 | 24.19 |
+| | Previous (117 MB) | Shipped (6 MB) |
+|---|---|---|
+| 45 English songs (MUSDB18 test, 10,719 words), free, no beats | 70.5 | 69.0 |
+| the same songs, 929 lines pinned at both ends, the 8,678 words inside | 48.3 | **44.9** |
+| 10 Ritsu test songs, anchored / free | 15.2 / 16.5 | 15.3 / 16.6 |
+| the same without the snap | 9.7 / 10.3 | 9.7 / 10.3 |
+| 3 annotated songs, anchored / free | **16.6** / 24.2 | 18.2 / 24.1 |
 
-int4 moves results by up to 1.7 ms per song in either direction (free mode got worse overall), so it was not used.
+In free mode the difference on the English songs is not significant. The loss of the annotated songs in anchored mode is one word, the held "none" at the end of line 13 of breaked and breaked_retro, which landed 1.2 s late; the phone floor of the whole-song aligner (below) has since been raised, which corrects it. The other results in this document were measured with the previous models.
+
+**Weights**: the MatMul weights of the head are stored as 8-bit integers (weight-only, blocks of 32 values with their own scale) and its other large weights as float16. Activations stay float32.
 
 ## The solver
 
@@ -39,6 +42,8 @@ int4 moves results by up to 1.7 ms per song in either direction (free mode got w
   | No snap, anchored / free | 18.74 / 26.92 -> 18.80 / 26.77 | 14.88 / 22.42 -> 14.62 / 21.95 |
 
   The temperature was chosen from 0.25, 0.5, 0.75, 1, 2 and 4: 0.25 is the only value that is not worse on any of the annotated songs, the two partly calibrated hard-case songs (pdoom, breaked_jazzpop) and the Ritsu test songs. A solve takes about 30% longer (one more forward-backward pass per line).
+- With the current model the decoding is the best path for English (`mbrTemp` 0) and the least expected error at temperature 1 for Japanese: on the five Ritsu test songs that were not used to choose it, 11.0 / 11.7 -> 10.7 / 11.4 (no snap). On held-out English songs it made no gain.
+- The thresholds of the next item are now `guideAdaptLo` 0.77 and `guideAdaptHi` 0.85, because the current model is surer of itself: s is 0.86 to 0.92 on the Ritsu test songs, up to 0.74 on the annotated songs and up to 0.79 on the 45 English songs. The numbers in the item are those of the previous model.
 - Song-adaptive guide weight (`guideAdaptLo` 0.7, `guideAdaptHi` 0.8, `guideAdaptMax` 3.33): after the solve, s = the guide's mean probability mass (within 35 ms) on the chosen interior boundaries. On clean vocals the boundary model is sharp and right: its top candidate alone beats the full solver (Ritsu test, anchored, interior boundaries: 7.2 ms against 12.8). On separated stems it is flatter and worse alone (annotated songs: 24.2 against 16.2), and the votes carry the solve. Measured s (free mode): 0.80 to 0.88 on all 50 Ritsu songs; 0.55 to 0.68 on every separated stem (the three annotated songs, pdoom, breaked_jazzpop, breaked_neuro, ailusion). When s is above 0.7 the song is solved again with the guide weight scaled by up to 3.33 (full at s = 0.8). On the stems nothing changes; on Ritsu (mean error, ms):
 
   | Ritsu test songs | Fixed guide weight | Adaptive |
@@ -57,6 +62,17 @@ The solver above only searches about a second around a starting estimate. When b
 - Entering a vowel earns the boundary model's score for that boundary. Every step earns the base aligner's posterior of the state's phone.
 - The two forced aligners' times are opinions: being away from one costs score, up to a cap at 0.5 s, so other evidence can outvote them.
 - Pinned syllable starts are fixed. Pinned line ends are applied afterwards.
+- A phone's posterior counts as at least 0.05 (`phoneFloor`). On singing the base aligner is unsure: over the first minute of ten of the benchmark's songs, its top phone has a median probability of 0.06 outside silence. With a lower floor a long held vowel, heard as a mixture of its neighbours, costs so much per step that the path waits somewhere else and enters the vowel at the end of the line.
+
+`phoneFloor` was 0.02 until the boundary model of 2026-12. Mean error in ms, 0.02 -> 0.05, chosen on the tuning songs and the annotated songs:
+
+| | 0.02 | 0.05 |
+|---|---|---|
+| Tuning songs (every second of 45), free / lines pinned at both ends | 79.5 / 46.3 | 75.9 / 43.1 |
+| Held-out songs, free / lines pinned at both ends | 59.2 / 43.7 | 58.2 / 43.5 |
+| The two annotated English songs, anchored / free | 18.7 / 23.1 | 15.5 / 20.9 |
+
+The held-out songs are a tie (free: 8 better, 9 worse). What it buys is the held words.
 
 `priorWeight` is 1 for English (0.3 elsewhere), because the estimate deserves more trust. Japanese does not use any of this (`globalPrior: 0`): there was no Japanese song material to measure it on.
 
@@ -76,6 +92,21 @@ What to know about these numbers:
 - **Rare misses can be larger.** Without the 1 s cap the held-out mean rose from 109 to 128 ms (free). One song accounts for all of the rise: a line was placed 30 to 43 s late, in the outro. Pinning that line's start brought its first half back, but the last four words stayed 21 to 32 s late; such a line needs its end (or more words) pinned too.
 - Lines with both ends pinned were not benchmarked, and the three annotated songs in the tables below were not re-run.
 - A solve takes longer: 2.5 s on average instead of 0.45 s on the CPU used here (longest 6.8 s), and 1.3 s when the same loaded song is solved again.
+
+### Rough section times
+
+Times on the section headers of the lyrics (`[Chorus] @ 0:48`, formats.md) give some lines a window in which they start (`LyricLine.startsIn`, 5 s either side of the mark). Both forced aligners (`evidence/decoder.ts`) and the whole-song aligner lose score for every second a line starts outside its window; inside it nothing changes, and pins win. Changing a time re-aligns the song on the next `prepare`. Lyrics without times give the same definition, evidence key and timing as before.
+
+Measured on the 39 songs of [MUSDB-ALT](https://huggingface.co/datasets/jazasyed/musdb-alt) (line times for the MUSDB18 test vocals; true vocal stems, no beat snap). Sections are the stanzas, marked with an error of up to 3 s. "One left out" removes a middle stanza from the lyrics while it is still sung. Lines that start more than 2 s off / more than 5 s off, and the mean error:
+
+| | No marks | Every section marked | Every other section marked |
+|---|---|---|---|
+| Complete lyrics (1580 lines) | 23 / 5, 0.26 s | 23 / 5, 0.26 s | 23 / 5, 0.26 s |
+| One section left out (1347 lines) | 73 / 53, 1.35 s | 58 / 38, 0.76 s | 58 / 38, 0.80 s |
+
+- With complete lyrics the aligners already find the sections, so marks change nothing. They help when the lyrics and the singing do not match.
+- Marks 8 s off (3 s outside the window) cost one more line with complete lyrics (24 / 5). A steeper penalty lost far more (27 lines over 2 s instead of 3, on five songs); the slopes were chosen on those five songs, which are part of the table. On the other 34, one section left out: 58 / 41, 1.05 s without marks, 51 / 35, 0.83 s with every section marked.
+- Japanese was not measured. There only the forced aligner uses the windows.
 
 ## Accuracy
 
@@ -127,7 +158,7 @@ bun scripts/ritsu/analyze_ritsu.ts --manifest .cache/ritsu/ritsu.test.json --onl
 
 ## Reproducing
 
-From the repository root, with the three projects prepared:
+These commands made and measured the previous model. From the repository root, with the three projects prepared:
 
 ```bash
 bun scripts/gtsinger/bench_guided.ts                 # the shipped configuration

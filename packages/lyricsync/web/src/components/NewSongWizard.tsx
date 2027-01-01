@@ -2,10 +2,16 @@
 // Step-by-step setup of a new song from raw inputs: id and language, mix and vocal stem, lyrics (with pronunciations for
 // words the dictionary lacks), tempo and first downbeat, then the build (beats, evidence, first solve) on the local dev
 // server. When the build is done the song opens in the editor.
-import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { isRecord } from "../../../src/guards";
-import { extractPeaks } from "../lib/audio-player";
+import { bufferPeaks } from "../lib/audio-player";
+import type { Hit } from "../lib/hits";
+import type { HitsRequest } from "../lib/hits.worker";
+import { persistedSignal } from "../lib/persisted-signal";
+import { drifts, pinsOfBars, tapGrid, tappedBars } from "../lib/tap-tempo";
 import { errorMessage } from "../lib/song-files";
+import { sectionMarks, withSectionMark } from "../lib/section-marks";
+import { LISTEN_START, ListenBar, type ListenState } from "./wizard/ListenBar";
 import { LyricsStep, pronunciationKey, type LyricsCheck, type Pronunciations } from "./wizard/LyricsStep";
 import { TEMPO_PEAKS_PER_SEC, TempoStep } from "./wizard/TempoStep";
 import { parseTempoRows, type TempoRow } from "../lib/tempo-grid";
@@ -55,8 +61,14 @@ export function NewSongWizard(props: NewSongWizardProps) {
   const [mix, setMix] = createSignal<File | null>(null);
   const [mixUrl, setMixUrl] = createSignal<string | null>(null);
   const [mixPeaks, setMixPeaks] = createSignal<Float32Array | undefined>();
+  const [mixHits, setMixHits] = createSignal<Hit[] | null>(null);
   const [vocal, setVocal] = createSignal<File | null>(null);
+  const [vocalUrl, setVocalUrl] = createSignal<string | null>(null);
+  const [vocalPeaks, setVocalPeaks] = createSignal<Float32Array | undefined>();
+  const [listen, setListen] = createSignal<ListenState>(LISTEN_START);
   const [lyrics, setLyrics] = createSignal("");
+  const sections = createMemo(() => sectionMarks(lyrics()));
+  const [cursorLine, setCursorLine] = createSignal<number | null>(null);
   const [pronunciations, setPronunciations] = createSignal<Pronunciations>({});
   const [check, setCheck] = createSignal<{ key: string; result: LyricsCheck } | null>(null);
   const [checking, setChecking] = createSignal(false);
@@ -64,6 +76,13 @@ export function NewSongWizard(props: NewSongWizardProps) {
   const [downbeat, setDownbeat] = createSignal("");
   const [tempoRows, setTempoRows] = createSignal<TempoRow[]>([]);
   const [exactBpm, setExactBpm] = createSignal(false);
+  /** Taps on the song (its clock) and beats per tap. */
+  const [taps, setTaps] = createSignal<number[]>([]);
+  const [tapScale, setTapScale] = createSignal(1);
+  const [tapFollow, setTapFollow] = persistedSignal("lyricsync.wizard.tapFollow", true);
+  const [tapSnap, setTapSnap] = persistedSignal("lyricsync.wizard.tapSnap", true);
+  /** The first downbeat is the first tap, not one set by hand. */
+  const [downbeatOfTaps, setDownbeatOfTaps] = createSignal(false);
   const [job, setJob] = createSignal<Job | null>(null);
   const [submitError, setSubmitError] = createSignal<string | null>(null);
   let idInput: HTMLInputElement | undefined;
@@ -75,6 +94,41 @@ export function NewSongWizard(props: NewSongWizardProps) {
   const readyLyrics = () => {
     const c = currentCheck();
     return c?.ok ? c : null;
+  };
+
+  const tapped = createMemo(() => tapGrid(taps(), tapSnap() ? (mixHits() ?? []) : [], tapScale()));
+  /** The bars that follow the taps: none with one BPM for the whole song. */
+  const bars = createMemo(() => {
+    const g = tapped();
+    const d = downbeat().trim() === "" ? NaN : Number(downbeat());
+    return g && tapFollow() && !exactBpm() && d >= 0 ? tappedBars(g, d) : [];
+  });
+  // The taps set the tempo, and the first downbeat unless it was set by hand.
+  createEffect(
+    on(
+      [tapped, tapFollow, exactBpm],
+      ([g]) => {
+        if (!g) return;
+        const oneTempo = !tapFollow() || exactBpm();
+        setBpm(String(oneTempo || !drifts(g) ? g.steadyBpm : Number(g.bpm.toFixed(2))));
+        if (downbeat().trim() !== "" && !downbeatOfTaps()) return;
+        setDownbeatOfTaps(true);
+        setDownbeat(Math.max(0, oneTempo ? g.origin : g.taps[0]!.at).toFixed(3));
+      },
+      { defer: true }
+    )
+  );
+  const changeTaps = (next: number[]) => {
+    if (next.length === 0) {
+      setTapScale(1);
+      if (downbeatOfTaps()) setDownbeat("");
+      setDownbeatOfTaps(false);
+    }
+    setTaps(next);
+  };
+  const scaleTempo = (factor: number) => {
+    if (tapped()) setTapScale(tapScale() * factor);
+    else if (Number(bpm()) > 0) setBpm(String(Number((Number(bpm()) * factor).toFixed(3))));
   };
 
   // Lint the lyrics shortly after every change.
@@ -119,8 +173,8 @@ export function NewSongWizard(props: NewSongWizardProps) {
   onCleanup(() => {
     clearInterval(poll);
     clearTimeout(checkTimer);
-    const u = mixUrl();
-    if (u) URL.revokeObjectURL(u);
+    hitsWorker?.terminate();
+    for (const u of [mixUrl(), vocalUrl()]) if (u) URL.revokeObjectURL(u);
   });
 
   // A build already running (e.g. the wizard was closed during it) is shown again.
@@ -145,20 +199,52 @@ export function NewSongWizard(props: NewSongWizardProps) {
     });
   const songFolder = (id: string) => `${songsDir()}/${id}`;
 
+  const decode = async (f: File) => new OfflineAudioContext(1, 1, 44100).decodeAudioData(await f.arrayBuffer());
+  const cannotDecode = (f: File) => (e: unknown) => setSubmitError(`Cannot decode ${f.name}: ${errorMessage(e)}`);
+
+  let hitsWorker: Worker | null = null;
+  const findMixHits = (audio: AudioBuffer) => {
+    const samples = new Float32Array(audio.length);
+    for (let c = 0; c < audio.numberOfChannels; c++) {
+      const channel = audio.getChannelData(c);
+      for (let i = 0; i < samples.length; i++) samples[i]! += channel[i]! / audio.numberOfChannels;
+    }
+    const worker = new Worker(new URL("../lib/hits.worker.ts", import.meta.url), { type: "module" });
+    worker.onmessage = (e: MessageEvent<Hit[]>) => {
+      setMixHits(e.data);
+      worker.terminate();
+    };
+    hitsWorker = worker;
+    const request: HitsRequest = { samples, sampleRate: audio.sampleRate };
+    worker.postMessage(request, [samples.buffer]);
+  };
+
   const pickMix = (f: File | null) => {
     setMix(f);
     const old = mixUrl();
     if (old) URL.revokeObjectURL(old);
+    hitsWorker?.terminate();
     setMixUrl(f ? URL.createObjectURL(f) : null);
     setMixPeaks(undefined);
-    if (f) {
-      f.arrayBuffer()
-        .then((b) => extractPeaks(b, TEMPO_PEAKS_PER_SEC))
-        .then(
-          (r) => mix() === f && setMixPeaks(r.peaks),
-          (e: unknown) => setSubmitError(`Cannot decode ${f.name}: ${errorMessage(e)}`)
-        );
-    }
+    setMixHits(null);
+    changeTaps([]); // they are times in the other file
+    setListen(LISTEN_START);
+    if (!f) return;
+    decode(f).then((audio) => {
+      if (mix() !== f) return;
+      setMixPeaks(bufferPeaks(audio, TEMPO_PEAKS_PER_SEC));
+      findMixHits(audio);
+    }, cannotDecode(f));
+  };
+
+  const pickVocal = (f: File | null) => {
+    setVocal(f);
+    const old = vocalUrl();
+    if (old) URL.revokeObjectURL(old);
+    setVocalUrl(f ? URL.createObjectURL(f) : null);
+    setVocalPeaks(undefined);
+    setListen(LISTEN_START);
+    if (f) decode(f).then((audio) => vocal() === f && setVocalPeaks(bufferPeaks(audio, TEMPO_PEAKS_PER_SEC)), cannotDecode(f));
   };
 
   const addPronunciation = async (word: string, input: string): Promise<string | null> => {
@@ -207,6 +293,7 @@ export function NewSongWizard(props: NewSongWizardProps) {
     form.set("firstDownbeat", downbeat());
     form.set("exactBpm", exactBpm() ? "1" : "0");
     form.set("tempoChanges", JSON.stringify(parseTempoRows(tempoRows()).changes));
+    form.set("beatPins", JSON.stringify(pinsOfBars(bars(), Number(bpm()))));
     form.set("lyrics", lyrics());
     form.set("pronunciations", JSON.stringify(pronunciations()));
     form.set("mix", mix()!);
@@ -330,7 +417,7 @@ export function NewSongWizard(props: NewSongWizardProps) {
               </Show>
               <label class="daw-field">
                 <span>Vocal stem</span>
-                <input type="file" accept=".wav,audio/wav" onChange={(e) => setVocal(e.currentTarget.files?.[0] ?? null)} />
+                <input type="file" accept=".wav,audio/wav" onChange={(e) => pickVocal(e.currentTarget.files?.[0] ?? null)} />
               </label>
               <Show when={vocal()}>
                 <div class="daw-wizard-file"><i class="bi bi-mic-fill" /> {vocal()!.name} · {(vocal()!.size / 1e6).toFixed(1)} MB</div>
@@ -340,10 +427,22 @@ export function NewSongWizard(props: NewSongWizardProps) {
             <Show when={step() === 2}>
               <h2>Lyrics</h2>
               <p class="daw-wizard-note">Every sung line, in order, as sung (repeat choruses in full). Words the dictionary does not know turn red.</p>
+              <ListenBar
+                vocal={vocalUrl() ? { url: vocalUrl()!, peaks: vocalPeaks() } : null}
+                mix={mixUrl() ? { url: mixUrl()!, peaks: mixPeaks() } : null}
+                peaksPerSec={TEMPO_PEAKS_PER_SEC}
+                state={listen()}
+                onState={setListen}
+                sections={sections()}
+                cursorLine={cursorLine()}
+                onMarkSection={(lineNo, at) => setLyrics(withSectionMark(lyrics(), lineNo, at))}
+                onChooseAudio={() => setStep(1)}
+              />
               <LyricsStep
                 text={lyrics()}
                 language={language()}
                 onText={setLyrics}
+                onCursorLine={setCursorLine}
                 check={currentCheck()}
                 checking={checking()}
                 pronunciations={pronunciations()}
@@ -364,9 +463,23 @@ export function NewSongWizard(props: NewSongWizardProps) {
                 bpm={bpm()}
                 onBpm={setBpm}
                 downbeat={downbeat()}
-                onDownbeat={setDownbeat}
+                onDownbeat={(v) => {
+                  setDownbeatOfTaps(false);
+                  setDownbeat(v);
+                }}
                 changes={tempoRows()}
                 onChanges={setTempoRows}
+                exact={exactBpm()}
+                hits={mixHits()}
+                taps={taps()}
+                onTaps={changeTaps}
+                tapped={tapped()}
+                bars={bars()}
+                follow={tapFollow()}
+                onFollow={setTapFollow}
+                snap={tapSnap()}
+                onSnap={setTapSnap}
+                onScale={scaleTempo}
               />
               <p class="daw-wizard-note">
                 <button
@@ -379,7 +492,7 @@ export function NewSongWizard(props: NewSongWizardProps) {
                   Exact BPM
                 </button>{" "}
                 {exactBpm()
-                  ? "The grid is the tempo exactly: a beat every 60 / BPM s from the first downbeat (0 s when empty), with no beat tracking. Tempo changes are kept but not used."
+                  ? "The grid is the tempo exactly: a beat every 60 / BPM s from the first downbeat (0 s when empty), with no beat tracking. Tempo changes are kept but not used, and tapping gives one BPM."
                   : "The tempo is a guide for the beat tracker, which follows the music within about ±12 %."}
               </p>
             </Show>
@@ -397,6 +510,9 @@ export function NewSongWizard(props: NewSongWizardProps) {
                     <div class="daw-kv"><span>Lyrics</span><b>{readyLyrics() ? `${readyLyrics()!.lines} lines` : "—"}</b></div>
                     <div class="daw-kv"><span>Added pronunciations</span><b>{Object.keys(pronunciations()).length}</b></div>
                     <div class="daw-kv"><span>Tempo</span><b>{bpm()} BPM{exactBpm() ? " exactly" : ""}{downbeat() ? `, beat 1 at ${downbeat()} s` : ""}</b></div>
+                    <Show when={bars().length > 0}>
+                      <div class="daw-kv"><span>Tapped bars</span><b>{bars().length} (the grid keeps to them)</b></div>
+                    </Show>
                     <Show when={!exactBpm()}>
                       <For each={parseTempoRows(tempoRows()).changes}>
                         {(c) => <div class="daw-kv"><span>Tempo change</span><b>{c.bpm} BPM from {c.at} s</b></div>}

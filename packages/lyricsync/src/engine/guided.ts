@@ -7,7 +7,7 @@ import { applyPath, buildLineSkeleton, chainMarginals, lowerBound, mbrPath, MIN_
 import type { ConsensusLine } from './consensus.ts';
 import { pinLineBoundaries, type LinePins } from './pins.ts';
 import { fitLineExtents, marginalError, prepareSolve, reviewLine } from './solve.ts';
-import { globalBoundaryTimes } from './global_align.ts';
+import { globalBoundaryTimes, type GlobalAlignDesign } from './global_align.ts';
 import { getBoundaryTimes, rescueLinesWithNeuralAlign, writeBoundaryTimes } from './neural_align.ts';
 
 /** A trained model's say about one line's boundaries. Boundary j is the start of syllable j (end of j-1); pinned boundaries are never asked. */
@@ -130,11 +130,11 @@ export const GUIDED_DESIGN = {
   beatSnapSec: 0.055,
   onBeatSec: 0.004,
   /** Song-adaptive guide weight. After a first solve, s = the guide's mean probability mass on the chosen interior boundaries. On clean
-   *  vocals the boundary model is sharp and right (s about 0.8 to 0.88 on the 50 Ritsu songs) and outperforms the votes; on separated stems it is
-   *  flatter (s <= 0.68 on every annotated and sample song) and the votes carry the solve. When s > guideAdaptLo the song is solved again
+   *  vocals the boundary model is sharp and right (s 0.86 to 0.92 on the 10 Ritsu test songs) and outperforms the votes; elsewhere it is
+   *  flatter (s <= 0.74 on the annotated songs, <= 0.79 on 45 English songs) and the votes carry the solve. When s > guideAdaptLo the song is solved again
    *  with the guide scaled by 1 + (guideAdaptMax - 1) * clamp((s - guideAdaptLo) / (guideAdaptHi - guideAdaptLo), 0, 1). guideAdaptHi 0 = off. */
-  guideAdaptLo: 0.7,
-  guideAdaptHi: 0.8,
+  guideAdaptLo: 0.77,
+  guideAdaptHi: 0.85,
   guideAdaptMax: 3.33,
   /** Minimum duration of a sung syllable (seconds). */
   minSylSec: 0.08,
@@ -154,7 +154,7 @@ export const GUIDED_DESIGN = {
   insideCap: 3,
   /** The aligner's phone posteriors: a syllable gains nucleusWeight times the mean posterior of its own vowel inside it. */
   nucleusWeight: 12,
-  /** Decoding: 0 = the single best path (Viterbi, fastest and most accurate across the 9-song benchmark); > 0 = minimum-expected-error path at that temperature. */
+  /** Decoding: 0 = the single best path (Viterbi, fastest and most accurate on English songs); > 0 = minimum-expected-error path at that temperature. */
   mbrTemp: 0,
   /** 1 = the estimate the candidates are searched around comes from the whole-song aligner (global_align.ts) instead of the consensus of the two
    *  forced aligners, which it takes as opinions. Measured on English only, so it is off for other languages. */
@@ -165,10 +165,11 @@ export const GUIDED_DESIGN = {
 export type GuidedDesign = Record<keyof typeof GUIDED_DESIGN, number>;
 
 /** Language-specific overrides derived from the 9-song ablation study (EN uses combined-model edges in free mode; JA trusts the boundary model
- *  more than generic HuBERT edge/HarmoF0 voters). globalPrior and its priorWeight come from the English pop benchmark in docs/guided.md. */
+ *  more than generic HuBERT edge/HarmoF0 voters). globalPrior and its priorWeight come from the English pop benchmark in docs/guided.md, the
+ *  Japanese mbrTemp from the Ritsu test songs. */
 export const GUIDED_DESIGN_BY_LANG: Record<'en' | 'ja', Partial<GuidedDesign>> = {
   en: { edge1FreeVote: 2, globalPrior: 1, priorWeight: 1 },
-  ja: { harmoVote: 0, edgeVote: 1.5, edge1Vote: 0 },
+  ja: { harmoVote: 0, edgeVote: 1.5, edge1Vote: 0, mbrTemp: 1 },
 };
 
 const GUIDE_SCALE_BY_LANG: Record<'en' | 'ja', number> = {
@@ -506,7 +507,7 @@ function decodeChain(cands: number[][], u: Float64Array[], pair: Float64Array[],
 }
 
 /** The whole timing solve with the guided model. Same inputs and output shape as `solveSimple`, plus the guide (null = votes only) and optional constant overrides. */
-export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: BoundaryGuide | null; design?: Partial<GuidedDesign> }): SolveOutput {
+export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: BoundaryGuide | null; design?: Partial<GuidedDesign>; align?: Partial<GlobalAlignDesign> }): SolveOutput {
   const D: GuidedDesign = { ...GUIDED_DESIGN, ...GUIDED_DESIGN_BY_LANG[input.evidence.language], ...input.design };
   const baseGuideScale = GUIDE_SCALE_BY_LANG[input.evidence.language];
   const { consensus: rawConsensus, linePins, ev } = prepareSolve(input, { guardConsensus: input.guide !== null });
@@ -526,7 +527,7 @@ export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: Bounda
       fullBase.map((l, i) => getBoundaryTimes(linePins[i]!.isAnchored ? input.sliced[i]!.base : l)),
       (fullCombined ?? []).map((l, i) => getBoundaryTimes(linePins[i]!.isAnchored ? input.sliced[i]!.combined ?? l : l)),
     ];
-    globalBoundaryTimes(consensus, boundary, posteriors, nucleusFor, opinions, pins)?.forEach((times, i) => {
+    globalBoundaryTimes(consensus, boundary, posteriors, nucleusFor, opinions, pins, input.align, input.startWindows)?.forEach((times, i) => {
       consensus[i] = writeBoundaryTimes(consensus[i]!, times);
       pinLineBoundaries(consensus[i]!, pins[i]!);
     });

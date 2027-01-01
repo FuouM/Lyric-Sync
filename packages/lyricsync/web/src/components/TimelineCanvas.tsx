@@ -240,7 +240,12 @@ function readPalette(): TlPalette {
   return t as TlPalette;
 }
 
+/** Colours painted straight on a lane or the ruler, where the `--tl-*` tokens have none: they must read on that theme's background. */
+const LIGHT_MARKS = { bar: "#92400e", bar1: "#d97706", fixed: "#c026d3", section: "#1f2937", grip: "#475569" };
+const DARK_MARKS: typeof LIGHT_MARKS = { bar: "#e0b45c", bar1: "#ffb703", fixed: "#e879f9", section: "#eef2f7", grip: "#e8edf5" };
+
 let C: TlPalette;
+let M = LIGHT_MARKS;
 
 const rgbCache = new Map<string, [number, number, number]>();
 /** Red, green and blue of any CSS color, as the canvas paints it. */
@@ -464,6 +469,7 @@ export function TimelineCanvas(props: TimelineCanvasProps) {
     const W = canvasW();
     const H = size().h;
     C = palette();
+    M = swState.isDark() ? DARK_MARKS : LIGHT_MARKS;
     if (!sceneCovers(W, H, dpr)) paintScene(W, H, dpr);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     const s = sceneSpan;
@@ -580,7 +586,7 @@ export function TimelineCanvas(props: TimelineCanvasProps) {
     // The bar line being dragged
     if (barGhost) {
       const gx = Math.round(tToX(barGhost.t)) + 0.5;
-      ctx.strokeStyle = "#e879f9";
+      ctx.strokeStyle = M.fixed;
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(gx, lanes.ruler.y);
@@ -677,21 +683,21 @@ export function TimelineCanvas(props: TimelineCanvasProps) {
     if (downs.length > 1) {
       const pxPerBar = pxPerSec * (downs[1]! - downs[0]!);
       const every = pxPerBar >= 28 ? 1 : pxPerBar >= 14 ? 2 : pxPerBar >= 7 ? 4 : 8;
-      ctx.fillStyle = "#e0b45c";
+      ctx.fillStyle = M.bar;
       ctx.font = "600 9px 'Segoe UI', sans-serif";
       for (let i = Math.max(0, floorIndex(downs, vStart())); i < downs.length && downs[i]! <= vStart() + vDur(); i++) {
         const bar = i + 1 - props.bar1Index;
         const x = tToX(downs[i]!);
         if (bar === 1) {
           // Bar 1 flag
-          ctx.fillStyle = "#ffb703";
+          ctx.fillStyle = M.bar1;
           ctx.fillRect(x, lane.y, 2, lane.h);
           ctx.beginPath();
           ctx.moveTo(x + 2, lane.y);
           ctx.lineTo(x + 14, lane.y + 5);
           ctx.lineTo(x + 2, lane.y + 10);
           ctx.fill();
-          ctx.fillStyle = "#e0b45c";
+          ctx.fillStyle = M.bar;
           continue;
         }
         if (((bar % every) + every) % every !== 1 % every) continue;
@@ -703,7 +709,7 @@ export function TimelineCanvas(props: TimelineCanvasProps) {
     const beatTimes = props.beats ?? [];
     const pinned = new Set((props.tempo?.beatPins ?? []).map((p) => beatTimes[p.beat]));
     if (pinned.size > 0) {
-      ctx.fillStyle = "#e879f9";
+      ctx.fillStyle = M.fixed;
       for (let i = Math.max(0, floorIndex(downs, vStart())); i < downs.length && downs[i]! <= vStart() + vDur(); i++) {
         if (!pinned.has(downs[i]!)) continue;
         const x = Math.round(tToX(downs[i]!)) + 0.5;
@@ -748,7 +754,7 @@ export function TimelineCanvas(props: TimelineCanvasProps) {
     for (const c of tempo.tempoChanges) {
       const x = tToX(c.at);
       if (x < -8 || x > W + 8) continue;
-      ctx.fillStyle = "#e879f9";
+      ctx.fillStyle = M.fixed;
       ctx.beginPath();
       ctx.roundRect(x - 4, lane.y + 3, 8, lane.h - 6, 2);
       ctx.fill();
@@ -771,11 +777,11 @@ export function TimelineCanvas(props: TimelineCanvasProps) {
       ctx.fillRect(x1, lane.y + 2, 3, lane.h - 4);
       if (si > 0) {
         // Grip: drag to move the section start (the previous section's end follows).
-        ctx.fillStyle = "#e8edf5";
+        ctx.fillStyle = M.grip;
         ctx.beginPath();
         ctx.roundRect(x1 - 4, lane.y + 3, 8, lane.h - 6, 2);
         ctx.fill();
-        ctx.fillStyle = `hsl(${hue}, 40%, 35%)`;
+        ctx.fillStyle = M === DARK_MARKS ? `hsl(${hue}, 40%, 35%)` : "#ffffff";
         ctx.fillRect(x1 - 2, lane.y + 7, 1, lane.h - 14);
         ctx.fillRect(x1 + 1, lane.y + 7, 1, lane.h - 14);
       }
@@ -783,7 +789,7 @@ export function TimelineCanvas(props: TimelineCanvasProps) {
       ctx.beginPath();
       ctx.rect(x1, lane.y, x2 - x1, lane.h);
       ctx.clip();
-      ctx.fillStyle = "#eef2f7";
+      ctx.fillStyle = M.section;
       ctx.font = "600 11px 'Segoe UI', sans-serif";
       ctx.fillText(sec.name, Math.max(x1, 0) + 7, lane.y + 15);
       ctx.restore();

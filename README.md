@@ -12,7 +12,7 @@ Singing-voice lyrics timing to the syllable, with a DAW-style editor to check an
 
 ```bash
 bun install            # also builds packages/beatsync/dist
-bun run fetch-models   # the ONNX models (about 760 MB) from the GitHub release in models.json
+bun run fetch-models   # the ONNX models (about 650 MB) from the GitHub release in models.json
 ```
 
 The model weights are not in git. `models.json` lists each file with its SHA-256 and the release (`repo`, `tag`) it comes from; `fetch-models` skips files that already match. With the release assets in a local folder: `bun run fetch-models --from <dir>`.
@@ -43,7 +43,7 @@ bun run build:web
 
 ## Credits
 
-The syllable-boundary model is trained on [GTSinger](https://github.com/AaronZ345/GTSinger) and fine-tuned on the **"Namine Ritsu" singing database by Canon** (「波音リツ」歌声データベース, https://canon-voice.com/). Beat tracking uses [Beat This!](https://github.com/CPJKU/beat_this); forced alignment uses [HubertFA](https://github.com/wolfgitpr/HubertFA) models. Every model's source, license and required credit: [MODELS-LICENSE.md](MODELS-LICENSE.md).
+The syllable-boundary model is trained on [GTSinger](https://github.com/AaronZ345/GTSinger) and the **"Namine Ritsu" singing database by Canon** (「波音リツ」歌声データベース, https://canon-voice.com/). Beat tracking uses [Beat This!](https://github.com/CPJKU/beat_this); forced alignment uses [HubertFA](https://github.com/wolfgitpr/HubertFA) models. Every model's source, license and required credit: [MODELS-LICENSE.md](MODELS-LICENSE.md).
 
 ## AI Disclosure
 

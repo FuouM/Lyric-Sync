@@ -11,7 +11,8 @@
 // silence, and also singing the lyrics do not contain, at the price of a floor probability per frame.
 // The forced aligners' own times still count, as opinions that can be outvoted. Constants: set on the tuning half of the benchmark in docs/guided.md.
 
-import type { BoundaryModelEvidence, NucleusResolver, Posteriorgram } from '../types.ts';
+import { startMissSec } from '../start-window.ts';
+import type { BoundaryModelEvidence, NucleusResolver, Posteriorgram, StartWindow } from '../types.ts';
 import type { ConsensusLine } from './consensus.ts';
 
 export const GLOBAL_ALIGN = {
@@ -19,8 +20,9 @@ export const GLOBAL_ALIGN = {
   boundaryWeight: 1.5,
   /** Weight of the log posterior of a state's phone, per frame. */
   phoneWeight: 0.25,
-  /** Phone posteriors are never below this: sung vowels are often heard as their neighbours. */
-  phoneFloor: 0.02,
+  /** Phone posteriors are never below this: sung vowels, held ones above all, are often heard as their neighbours. On singing the top phone
+   *  often has no more than about this much, so what lies below it says little. */
+  phoneFloor: 0.05,
   /** A gap frame is worth at least this probability, so singing that is not in the lyrics can be skipped. */
   gapFloor: 0.01,
   /** Cost of a gap inside a line (breath, rest); gaps between lines are free. */
@@ -32,6 +34,8 @@ export const GLOBAL_ALIGN = {
   alignerCapSec: 0.5,
   /** Shortest vowel, in 20 ms steps. */
   minVowelSteps: 3,
+  /** Score lost per second that a line starts outside its rough window (a section time the user marked). */
+  windowPerSec: 5,
 } as const;
 
 export type GlobalAlignDesign = Record<keyof typeof GLOBAL_ALIGN, number>;
@@ -156,7 +160,8 @@ export function globalBoundaryTimes(
   nucleusFor: NucleusResolver,
   opinions: Array<Array<number[] | null>> = [],
   pins: Array<Array<number | undefined>> = [],
-  design: Partial<GlobalAlignDesign> = {}
+  design: Partial<GlobalAlignDesign> = {},
+  windows: Array<StartWindow | undefined> = []
 ): number[][] | null {
   const D: GlobalAlignDesign = { ...GLOBAL_ALIGN, ...design };
   const { queries } = boundary;
@@ -209,6 +214,8 @@ export function globalBoundaryTimes(
       if (at === undefined) continue;
       for (let t = 0; t < T; t++) row[t]! -= D.alignerWeight * Math.min(1, Math.abs(t * stepSec - at) / D.alignerCapSec);
     }
+    const window = b[1] === 0 ? windows[b[0]] : undefined;
+    if (window) for (let t = 0; t < T; t++) row[t]! -= D.windowPerSec * startMissSec(window, t * stepSec);
     return row;
   });
 
