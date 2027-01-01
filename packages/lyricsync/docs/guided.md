@@ -22,7 +22,7 @@ The simple solver's vote-count chain ([simple.md](simple.md)) plus a trained **s
 | the same without the snap | 9.7 / 10.3 | 9.7 / 10.3 |
 | 3 annotated songs, anchored / free | **16.6** / 24.2 | 18.2 / 24.1 |
 
-In free mode the difference on the English songs is not significant. The loss of the annotated songs in anchored mode is one word, the held "none" at the end of line 13 of breaked and breaked_retro, which lands 1.2 s late: the whole-song aligner (below) puts it at the end of the line, although the model gives the right time 96% in breaked_retro. The previous model's estimate was 0.8 s late there, close enough for the solver to recover. Leaving pinned lines out of the whole-song aligner corrects this word but costs 7.5 ms per word on the 929 pinned lines, so they stay in. The other results in this document were measured with the previous models.
+In free mode the difference on the English songs is not significant. The loss of the annotated songs in anchored mode is one word, the held "none" at the end of line 13 of breaked and breaked_retro, which landed 1.2 s late; the phone floor of the whole-song aligner (below) has since been raised, which corrects it. The other results in this document were measured with the previous models.
 
 **Weights**: the MatMul weights of the head are stored as 8-bit integers (weight-only, blocks of 32 values with their own scale) and its other large weights as float16. Activations stay float32.
 
@@ -62,6 +62,17 @@ The solver above only searches about a second around a starting estimate. When b
 - Entering a vowel earns the boundary model's score for that boundary. Every step earns the base aligner's posterior of the state's phone.
 - The two forced aligners' times are opinions: being away from one costs score, up to a cap at 0.5 s, so other evidence can outvote them.
 - Pinned syllable starts are fixed. Pinned line ends are applied afterwards.
+- A phone's posterior counts as at least 0.05 (`phoneFloor`). On singing the base aligner is unsure: over the first minute of ten of the benchmark's songs, its top phone has a median probability of 0.06 outside silence. With a lower floor a long held vowel, heard as a mixture of its neighbours, costs so much per step that the path waits somewhere else and enters the vowel at the end of the line.
+
+`phoneFloor` was 0.02 until the boundary model of 2026-12. Mean error in ms, 0.02 -> 0.05, chosen on the tuning songs and the annotated songs:
+
+| | 0.02 | 0.05 |
+|---|---|---|
+| Tuning songs (every second of 45), free / lines pinned at both ends | 79.5 / 46.3 | 75.9 / 43.1 |
+| Held-out songs, free / lines pinned at both ends | 59.2 / 43.7 | 58.2 / 43.5 |
+| The two annotated English songs, anchored / free | 18.7 / 23.1 | 15.5 / 20.9 |
+
+The held-out songs are a tie (free: 8 better, 9 worse). What it buys is the held words.
 
 `priorWeight` is 1 for English (0.3 elsewhere), because the estimate deserves more trust. Japanese does not use any of this (`globalPrior: 0`): there was no Japanese song material to measure it on.
 
