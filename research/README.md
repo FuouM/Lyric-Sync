@@ -94,6 +94,29 @@ Prepares the 50-song Namine Ritsu Japanese database for evaluation and fine-tuni
 
 `musdb_pinned.ts` pins both ends of every line and scores the words inside. `tune_guided.ts` sweeps the guided solver's constants for a boundary model on worker threads (a few seconds per setting); it chooses on one half of the songs and reports the other half with `eval`.
 
+`tune_guided.ts` also scores pinned lines, reaches the whole-song aligner's constants, and can take a pitch model's output away or replace it (see its header). To compare models that change the evidence, prepare a second copy of the workspaces with `reprepare.ts <manifest> <name>` and run the tools with `WS=<name>` and guide dir `app`.
+
+### Smaller models tried in January 2027
+
+| Candidate | In place of | Result |
+|---|---|---|
+| 8-bit shared encoder (`boundary/quantize_encoder.py`) | 16-bit | the same timing, 189 -> 109 MB: shipped |
+| no Swift-F0 | | the same timing, but 0.1 MB and 0.9 s of CPU time, and the trained weights use it: kept |
+| no HarmoF0 (24 s of CPU time for a 194 s song) | | better on clean vocals, worse on the three separated stems (the Japanese one, free: 26.2 -> 28.5 ms): kept |
+| [AstraF0](https://github.com/KdaiP/AstraF0), 4 MB (`eval/astraf0_onnx.ts`, `eval/alt_pitch.ts`) | RMVPE, 181 MB | the same timing, but an octave too high on 32% of the syllables of breaked, against its vocal MIDI (right key: 54%, RMVPE 85%): not for `transcribe` |
+| [dettato](https://huggingface.co/kobimusic/dettato) | RMVPE in `transcribe` | right key on 67% of the same syllables, 25% an octave too high |
+| [PhaseIt](https://huggingface.co/alluja/PhaseIt) (`eval/phaseit_beats.py`) | Beat This! | exact on the two songs with a known constant tempo (1 and 4 ms off, the tempo not given), but it loses 13 of 648 beats on breaked, and the annotated songs get 2 to 8 ms worse |
+| [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) English encoder, 57 M weights (`boundary/probe_tinyasr.py`) | the shared encoder | see below |
+
+**TinyASR.** The same small network on the frozen features of both encoders, 5 folds over the 45 MUSDB18 test songs (`eval/vowel_labels.ts` makes the vowel labels):
+
+| Encoder | Word starts F1, 20 ms | Word starts F1, 50 ms | Right vowel, 16 classes |
+|---|---|---|---|
+| chinese-hubert-base (shipped) | 51.0 | 71.3 | 54.9% |
+| TinyASR `en-es-it-pt` | **62.1** | **81.2** | **71.3%** |
+
+Its greedy transcription of the same vocals has a word error rate of 29.0% (median song 26%). Not tested: Japanese (its own checkpoint, `ja`), separated stems, and real heads through the solver.
+
 ### 4-Song Calibrated Benchmark (`bench4.ts`):
 Evaluates the guided solver against 4 human-calibrated ground truth songs (`breaked`, `breaked_retro`, `suika_retro`, `pdoom`):
 

@@ -27,7 +27,7 @@ const median = (xs: number[]): number => xs.toSorted((a, b) => a - b)[xs.length 
 const mean = (xs: number[]): number => xs.reduce((a, b) => a + b, 0) / xs.length;
 
 const open = async (id: string) => {
-  const ws = path.join(root, 'songs', id, 'ws');
+  const ws = path.join(root, 'songs', id, process.env.WS ? `ws.${process.env.WS}` : 'ws');
   const session = Session.open(ws);
   const truth: Array<[number, number, number]> = JSON.parse(fs.readFileSync(path.join(root, 'songs', id, 'truth.json'), 'utf8'));
   const phone = (l: number, w: number): string => {

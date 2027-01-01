@@ -1,6 +1,7 @@
 // Tunes the guided solver's constants for a boundary model. Songs are spread over worker threads that keep their evidence loaded, so one setting
 // takes seconds. Sets (mean error in ms, see musdb_bench.ts and ablate_models.ts for the measures):
-//   en  mus: MUSDB18 test songs, free, no beats (word starts);  ann: the English annotated songs, anchored and free, beat snap on
+//   en  mus: MUSDB18 test songs, free, no beats (word starts);  pin: the same songs with lines pinned at both ends (musdb_pinned.ts);
+//       ann: the English annotated songs, anchored and free, beat snap on
 //   ja  rit: Ritsu test songs, anchored and free, no snap;       ann: the Japanese annotated song
 // Constants are chosen on every second MUSDB song and every second Ritsu song ("tune"); the others ("held") are only reported.
 // The objective is the mean over the measures of error / baseline error.
@@ -8,16 +9,19 @@
 //        bun research/eval/tune_guided.ts <guide dir name> <en|ja> sweep <key>=<v,v,...> [...]      one constant at a time
 //        bun research/eval/tune_guided.ts <guide dir name> <en|ja> try <key>=<v>[,<key>=<v>...] [...]    whole settings
 //        bun research/eval/tune_guided.ts <guide dir name> <en|ja> eval <key>=<v>[,<key>=<v>...] [...]   the same with the held-out songs: once, at the end
-// Keys: GUIDED_DESIGN and GUIDE_SCORING. Paths are those of the benchmarks: .cache/musdb, .cache/ritsu/ritsu.test.json, .cache/anno/three.json.
+// Guide dir "app": the boundary evidence of the workspaces. WS=<name>: workspaces <ws>.<name>, prepared by reprepare.ts.
+// Keys: GUIDED_DESIGN, GUIDE_SCORING and GLOBAL_ALIGN; noHarmo=1, noSwift=1, noRmvpe=1 take a pitch model's output away, and alt=1 puts
+// <PITCH_ALT>/<set>/<song id>.json (alt_pitch.ts) in RMVPE's place. Paths are those of the benchmarks: .cache/musdb, .cache/ritsu/ritsu.test.json, .cache/anno/three.json.
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { boundaryGuide, GUIDE_SCORING, GUIDED_DESIGN, GUIDED_DESIGN_BY_LANG, solveGuided, type BoundaryGuide, type GuideScoring } from '../../packages/lyricsync/src/engine/guided.ts';
+import { GLOBAL_ALIGN } from '../../packages/lyricsync/src/engine/global_align.ts';
 import { dictionaryG2P } from '../../packages/lyricsync/src/lyrics/dictionary.ts';
 import { loadTrainingSongs, readTrainingManifest } from '../../packages/lyricsync/src/train/songs.ts';
 import type { ConsensusLine, SongEvidence } from '../../packages/lyricsync/src/types.ts';
-import { emptyAnchors } from '../../packages/lyricsync/src/workspace/anchors.ts';
+import { emptyAnchors, setLineBounds } from '../../packages/lyricsync/src/workspace/anchors.ts';
 import { Session } from '../../packages/lyricsync/src/workspace/session.ts';
 import { loadGuideExport } from '../boundary/guide.ts';
 import oovPhones from './musdb_oov.json' with { type: 'json' };
@@ -25,7 +29,7 @@ import oovPhones from './musdb_oov.json' with { type: 'json' };
 type Setting = Record<string, number>;
 interface Job { set: 'mus' | 'rit' | 'ann'; id: string; tune: boolean }
 /** mus: [first phone, solved start - label, s] per word. Others: [anchored, free] mean errors, ms. mass: the guide's mean mass on the first solve. */
-interface Result { words?: Array<[string, number]>; pair?: [number, number]; mass: number }
+interface Result { words?: Array<[string, number]>; pinned?: number[]; pair?: [number, number]; mass: number }
 
 /** Solves one loaded song. old: with the boundary evidence of the shipped model instead of the guide export. */
 type Solver = (s: Setting, old: boolean) => Result;
@@ -34,16 +38,41 @@ const MUSDB = path.resolve('.cache/musdb');
 const NO_BEATS = { beatSnapSec: 0, beatVote: 0, eighthVote: 0, phaseWeight: 0 };
 const mean = (xs: number[]): number => xs.reduce((a, b) => a + b, 0) / xs.length;
 
-function split(s: Setting): { design: Setting; scoring: GuideScoring } {
+const EVIDENCE_KEYS = ['noHarmo', 'noSwift', 'noRmvpe', 'alt'];
+
+function split(s: Setting): { design: Setting; scoring: GuideScoring; align: Setting } {
   const scoring: Record<string, number> = { ...GUIDE_SCORING };
   const design: Setting = {};
+  const align: Setting = {};
   for (const [k, v] of Object.entries(s)) {
     if (k in GUIDE_SCORING) scoring[k] = v;
     else if (k in GUIDED_DESIGN) design[k] = v;
-    else throw new Error(`unknown constant ${k}`);
+    else if (k in GLOBAL_ALIGN) align[k] = v;
+    else if (!EVIDENCE_KEYS.includes(k)) throw new Error(`unknown constant ${k}`);
   }
-  return { design, scoring: scoring as GuideScoring };
+  return { design, scoring: scoring as GuideScoring, align };
 }
+
+/** The song's evidence under the setting's evidence keys. */
+function pitchVariant(e: SongEvidence, job: Job): (s: Setting) => SongEvidence {
+  let alt: Pick<SongEvidence, 'f0Hz' | 'rmvpeNotes'> | undefined;
+  return (s) => {
+    const out = { ...e };
+    if (s.noHarmo) out.harmoNotes = [];
+    if (s.noSwift) out.swiftNotes = [];
+    if (s.noRmvpe) Object.assign(out, { rmvpeNotes: [], f0Hz: [] });
+    if (s.alt) {
+      if (!alt) {
+        const p = JSON.parse(fs.readFileSync(path.join(process.env.PITCH_ALT!, job.set, `${job.id}.json`), 'utf8'));
+        alt = { f0Hz: p.f0Hz, rmvpeNotes: p.notes };
+      }
+      Object.assign(out, alt);
+    }
+    return out;
+  };
+}
+
+const END_SEC = 1.2;
 
 /** Records the guide's mass on the boundaries a solve chose (asked one candidate at a time; the first of its two passes). */
 function watched(g: BoundaryGuide): { guide: BoundaryGuide; mass: () => number } {
@@ -76,12 +105,13 @@ function syllableError(lines: ConsensusLine[], truth: Array<ConsensusLine | null
   return mean(out);
 }
 
-const manifestOf = (set: 'rit' | 'ann'): string => (set === 'rit' ? '.cache/ritsu/ritsu.test.json' : '.cache/anno/three.json');
+const SUFFIX = process.env.WS ? `.${process.env.WS}` : '';
+const manifestOf = (set: 'rit' | 'ann'): string => (set === 'rit' ? `.cache/ritsu/ritsu.test${SUFFIX}.json` : `.cache/anno/three${SUFFIX}.json`);
 
 async function open(job: Job, guideDir: string): Promise<Solver> {
-  const model = (e: SongEvidence, workspace: string, old: boolean) => (old ? e.boundary : loadGuideExport(workspace, guideDir));
+  const model = (e: SongEvidence, workspace: string, old: boolean) => (old || guideDir === 'app' ? e.boundary : loadGuideExport(workspace, guideDir));
   if (job.set === 'mus') {
-    const ws = path.join(MUSDB, 'songs', job.id, 'ws');
+    const ws = path.join(MUSDB, 'songs', job.id, `ws${SUFFIX}`);
     const session = Session.open(ws);
     const e = await session.loadEvidence();
     const fresh = model(e, ws, false);
@@ -92,12 +122,33 @@ async function open(job: Job, guideDir: string): Promise<Solver> {
       const text = session.definition.lines[l]!.words[w]!.w;
       return { l, w, start, phone: (oov.get(text)?.split(' ') ?? g2p.getPhones(text))?.[0] ?? '' };
     });
+    // Pins as in musdb_pinned.ts (run it once first: it writes the offsets and caches the sliced alignments).
+    const offsets: Record<string, number> = JSON.parse(fs.readFileSync(path.join(MUSDB, 'phone_offsets.json'), 'utf8'));
+    const vowel = new Map(labels.map(({ l, w, start, phone }) => [`${l}:${w}`, start + (offsets[phone] ?? offsets['*']!)]));
+    const anchors = emptyAnchors();
+    session.definition.lines.forEach((line, l) => {
+      const start = vowel.get(`${l}:0`);
+      const next = vowel.get(`${l + 1}:0`);
+      const last = vowel.get(`${l}:${line.words.length - 1}`);
+      if (start === undefined || next === undefined || last === undefined || line.words.length < 2) return;
+      const end = Math.min(next, last + END_SEC);
+      if (end - last >= 0.1 && last > start) setLineBounds(anchors, session.definition, l, start, end);
+    });
+    const sliced = await session.alignAnchored(anchors, e, () => {});
+    const inner = labels.filter(({ l, w }) => w > 0 && anchors.lines[String(l)] !== undefined);
+    const variant = pitchVariant(e, job);
     return (s, old) => {
-      const { design, scoring } = split(s);
+      const { design, scoring, align } = split(s);
       const boundary = old ? e.boundary : fresh;
       const g = watched(boundaryGuide(boundary, scoring));
-      const { lines } = solveGuided({ evidence: { ...e, boundary }, anchors: emptyAnchors(), sliced: {}, guide: g.guide, design: { ...design, ...NO_BEATS } });
-      return { words: labels.map(({ l, w, start, phone }) => [phone, lines[l]!.words[w]!.syl![0]![0] - start]), mass: g.mass() };
+      const evidence = { ...variant(s), boundary };
+      const { lines } = solveGuided({ evidence, anchors: emptyAnchors(), sliced: {}, guide: g.guide, design: { ...design, ...NO_BEATS }, align });
+      const held = solveGuided({ evidence, anchors, sliced, guide: boundaryGuide(boundary, scoring), design: { ...design, ...NO_BEATS }, align }).lines;
+      return {
+        words: labels.map(({ l, w, start, phone }) => [phone, lines[l]!.words[w]!.syl![0]![0] - start]),
+        pinned: inner.map(({ l, w }) => Math.min(1000, 1000 * Math.abs(held[l]!.words[w]!.syl![0]![0] - vowel.get(`${l}:${w}`)!))),
+        mass: g.mass(),
+      };
     };
   }
   const all: { songs: Array<{ id: string; workspace: string }> } = JSON.parse(fs.readFileSync(manifestOf(job.set), 'utf8'));
@@ -108,15 +159,16 @@ async function open(job: Job, guideDir: string): Promise<Solver> {
   const ws = readTrainingManifest(own)[0]!.workspace;
   fs.unlinkSync(own);
   const fresh = model(song.evidence, ws, false);
+  const variant = pitchVariant(song.evidence, job);
   return (s, old) => {
-    const { design, scoring } = split(s);
+    const { design, scoring, align } = split(s);
     const boundary = old ? song.evidence.boundary : fresh;
-    const evidence = { ...song.evidence, boundary };
+    const evidence = { ...variant(s), boundary };
     const D = job.set === 'rit' ? { ...design, beatSnapSec: 0 } : design;
     const a = watched(boundaryGuide(boundary, scoring));
     const f = watched(boundaryGuide(boundary, scoring));
-    const anchored = solveGuided({ evidence, anchors: song.anchors, sliced: song.sliced, guide: a.guide, design: D });
-    const free = solveGuided({ evidence, anchors: emptyAnchors(), sliced: {}, guide: f.guide, design: D });
+    const anchored = solveGuided({ evidence, anchors: song.anchors, sliced: song.sliced, guide: a.guide, design: D, align });
+    const free = solveGuided({ evidence, anchors: emptyAnchors(), sliced: {}, guide: f.guide, design: D, align });
     return { pair: [syllableError(anchored.lines, song.truth), syllableError(free.lines, song.truth)], mass: f.mass() };
   };
 }
@@ -171,19 +223,18 @@ if (!isMainThread) {
     return promise;
   };
 
-  // The labels' offset per first phone, from the previous model on the tuning songs, as in musdb_bench.ts.
+  // The labels' offset per first phone, from the previous model on the tuning songs (written by musdb_pinned.ts), the same for every setting.
   const before = await run({}, true);
-  const median = (xs: number[]): number => xs.toSorted((a, b) => a - b)[xs.length >> 1]!;
-  const byPhone = new Map<string, number[]>();
-  for (const j of jobs) if (j.set === 'mus' && j.tune) for (const [p, d] of before[`mus/${j.id}`]!.words!) byPhone.set(p, [...(byPhone.get(p) ?? []), d]);
-  const overall = byPhone.size > 0 ? median([...byPhone.values()].flat()) : 0;
-  const offset = new Map([...byPhone].map(([p, d]) => [p, d.length >= 20 ? median(d) : overall]));
-  const wordErrors = (r: Result): number[] => r.words!.map(([p, d]) => Math.min(1000, 1000 * Math.abs(d - (offset.get(p) ?? overall))));
+  const offsets: Record<string, number> = lang === 'en' ? JSON.parse(fs.readFileSync(path.join(MUSDB, 'phone_offsets.json'), 'utf8')) : {};
+  const wordErrors = (r: Result): number[] => r.words!.map(([p, d]) => Math.min(1000, 1000 * Math.abs(d - (offsets[p] ?? offsets['*']!))));
 
   function measures(r: Record<string, Result>, tune: boolean): Record<string, number> {
     const of = (set: Job['set']): Result[] => jobs.filter((j) => j.set === set && j.tune === tune).map((j) => r[`${j.set}/${j.id}`]!);
     const out: Record<string, number> = {};
-    if (of('mus').length > 0) out.mus = mean(of('mus').flatMap(wordErrors));
+    if (of('mus').length > 0) {
+      out.mus = mean(of('mus').flatMap(wordErrors));
+      out.pin = mean(of('mus').flatMap((x) => x.pinned!));
+    }
     for (const set of ['rit', 'ann'] as const) {
       if (of(set).length === 0) continue;
       out[`${set} anchored`] = mean(of(set).map((x) => x.pair![0]));
@@ -206,7 +257,7 @@ if (!isMainThread) {
     console.log(`| previous model | ${objective(measures(before, true)).toFixed(4)} | ${row(measures(before, true))} |\n| new model | 1.0000 | ${row(baseline)} |`);
     for (const arg of rest) {
       const [key, values] = arg.split('=') as [string, string];
-      const now = { ...GUIDE_SCORING, ...GUIDED_DESIGN, ...GUIDED_DESIGN_BY_LANG[lang] }[key as keyof typeof GUIDED_DESIGN];
+      const now = { noHarmo: 0, noSwift: 0, noRmvpe: 0, alt: 0, ...GLOBAL_ALIGN, ...GUIDE_SCORING, ...GUIDED_DESIGN, ...GUIDED_DESIGN_BY_LANG[lang] }[key as keyof typeof GUIDED_DESIGN];
       for (const v of values.split(',').map(Number)) {
         if (v === now) continue;
         const m = measures(await run({ [key]: v }, false, true), true);
@@ -221,12 +272,23 @@ if (!isMainThread) {
     }
   } else {
     const held = measures(base, false);
-    console.log(`| setting | objective | ${Object.keys(baseline).join(' | ')} | ${Object.keys(held).map((k) => `held ${k}`).join(' | ')} | held songs better / worse |`);
-    console.log(`|---|---|${[...Object.keys(baseline), ...Object.keys(held), ''].map(() => '---|').join('')}`);
+    console.log(`| setting | objective | ${Object.keys(baseline).join(' | ')} | ${Object.keys(held).map((k) => `held ${k}`).join(' | ')} | held songs better / worse | held pinned better / worse, ms per word (95%) |`);
+    console.log(`|---|---|${[...Object.keys(baseline), ...Object.keys(held), '', ''].map(() => '---|').join('')}`);
     const each = (r: Record<string, Result>): number[] => jobs.filter((j) => !j.tune).map((j) => { const x = r[`${j.set}/${j.id}`]!; return x.words ? mean(wordErrors(x)) : mean(x.pair!); });
+    /** Pinned words of the held-out songs against the baseline, songs resampled. */
+    const pinnedGain = (r: Record<string, Result>): string => {
+      const songs = jobs.filter((j) => j.set === 'mus' && !j.tune).map((j) => [r[`mus/${j.id}`]!.pinned!, base[`mus/${j.id}`]!.pinned!] as const).filter(([a]) => a.length >= 10);
+      if (songs.length === 0) return '';
+      const d = songs.map(([a, b]) => ({ sum: a.reduce((t, x, i) => t + x - b[i]!, 0), n: a.length }));
+      let seed = 1;
+      const rand = (): number => (seed = (seed * 48271) % 2147483647) / 2147483647;
+      const ratio = (xs: typeof d): number => xs.reduce((t, x) => t + x.sum, 0) / xs.reduce((t, x) => t + x.n, 0);
+      const boot = Array.from({ length: 4000 }, () => ratio(d.map(() => d[Math.floor(rand() * d.length)]!))).toSorted((a, b) => a - b);
+      return `${d.filter((x) => x.sum / x.n < -0.3).length} / ${d.filter((x) => x.sum / x.n > 0.3).length}, ${ratio(d).toFixed(1)} (${boot[100]!.toFixed(1)} to ${boot[3899]!.toFixed(1)})`;
+    };
     const print = (name: string, r: Record<string, Result>): void => {
       const d = each(r).map((v, i) => v - each(base)[i]!);
-      console.log(`| ${name} | ${objective(measures(r, true)).toFixed(4)} | ${row(measures(r, true))} | ${row(measures(r, false))} | ${d.filter((x) => x < -0.3).length} / ${d.filter((x) => x > 0.3).length} |`);
+      console.log(`| ${name} | ${objective(measures(r, true)).toFixed(4)} | ${row(measures(r, true))} | ${row(measures(r, false))} | ${d.filter((x) => x < -0.3).length} / ${d.filter((x) => x > 0.3).length} | ${pinnedGain(r)} |`);
     };
     print('previous model', before);
     print('new model', base);
