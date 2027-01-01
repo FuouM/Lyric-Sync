@@ -7,7 +7,7 @@ import { applyPath, buildLineSkeleton, chainMarginals, lowerBound, mbrPath, MIN_
 import type { ConsensusLine } from './consensus.ts';
 import { pinLineBoundaries, type LinePins } from './pins.ts';
 import { fitLineExtents, marginalError, prepareSolve, reviewLine } from './solve.ts';
-import { globalBoundaryTimes } from './global_align.ts';
+import { globalBoundaryTimes, type GlobalAlignDesign } from './global_align.ts';
 import { getBoundaryTimes, rescueLinesWithNeuralAlign, writeBoundaryTimes } from './neural_align.ts';
 
 /** A trained model's say about one line's boundaries. Boundary j is the start of syllable j (end of j-1); pinned boundaries are never asked. */
@@ -507,7 +507,7 @@ function decodeChain(cands: number[][], u: Float64Array[], pair: Float64Array[],
 }
 
 /** The whole timing solve with the guided model. Same inputs and output shape as `solveSimple`, plus the guide (null = votes only) and optional constant overrides. */
-export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: BoundaryGuide | null; design?: Partial<GuidedDesign> }): SolveOutput {
+export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: BoundaryGuide | null; design?: Partial<GuidedDesign>; align?: Partial<GlobalAlignDesign> }): SolveOutput {
   const D: GuidedDesign = { ...GUIDED_DESIGN, ...GUIDED_DESIGN_BY_LANG[input.evidence.language], ...input.design };
   const baseGuideScale = GUIDE_SCALE_BY_LANG[input.evidence.language];
   const { consensus: rawConsensus, linePins, ev } = prepareSolve(input, { guardConsensus: input.guide !== null });
@@ -527,7 +527,7 @@ export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: Bounda
       fullBase.map((l, i) => getBoundaryTimes(linePins[i]!.isAnchored ? input.sliced[i]!.base : l)),
       (fullCombined ?? []).map((l, i) => getBoundaryTimes(linePins[i]!.isAnchored ? input.sliced[i]!.combined ?? l : l)),
     ];
-    globalBoundaryTimes(consensus, boundary, posteriors, nucleusFor, opinions, pins, {}, input.startWindows)?.forEach((times, i) => {
+    globalBoundaryTimes(consensus, boundary, posteriors, nucleusFor, opinions, pins, input.align, input.startWindows)?.forEach((times, i) => {
       consensus[i] = writeBoundaryTimes(consensus[i]!, times);
       pinLineBoundaries(consensus[i]!, pins[i]!);
     });

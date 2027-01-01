@@ -20,8 +20,9 @@ export const GLOBAL_ALIGN = {
   boundaryWeight: 1.5,
   /** Weight of the log posterior of a state's phone, per frame. */
   phoneWeight: 0.25,
-  /** Phone posteriors are never below this: sung vowels are often heard as their neighbours. */
-  phoneFloor: 0.02,
+  /** Phone posteriors are never below this: sung vowels, held ones above all, are often heard as their neighbours. On singing the top phone
+   *  often has no more than about this much, so what lies below it says little. */
+  phoneFloor: 0.05,
   /** A gap frame is worth at least this probability, so singing that is not in the lyrics can be skipped. */
   gapFloor: 0.01,
   /** Cost of a gap inside a line (breath, rest); gaps between lines are free. */

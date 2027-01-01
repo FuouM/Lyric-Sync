@@ -28,9 +28,9 @@
     },
     {
       "path": "packages/lyricsync/models/hubert-base/encoder.onnx",
-      "asset": "lyricsync.hubert-base.encoder.v2.onnx",
-      "sha256": "9105998af9096358e540671b01a50faa9436c7378e0d7c7939c50d9213325082",
-      "size": 189363707
+      "asset": "lyricsync.hubert-base.encoder.v3.onnx",
+      "sha256": "c621a794e89cfbe9083b1e2bc80001dbc4a4d8b2d048bc2acb245242b79e40da",
+      "size": 109382569
     },
     {
       "path": "packages/lyricsync/models/hubert-base/heads.onnx",

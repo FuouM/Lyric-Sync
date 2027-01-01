@@ -9,7 +9,7 @@ The two devices give the same evidence up to float rounding (f0 within 0.0001 Hz
 | Evidence | Model / method | Used for |
 |---|---|---|
 | beats | the `beatsync` package (Beat This!, ~79 MB) on the full mix, or your own beat file | the 16th-note grid that boundaries snap toward |
-| phone posteriors | HuBERT forced aligner, **base** model (`models/hubert-base`: the shared encoder, ~189 MB, and its heads, ~19 MB) | per-frame phone probabilities; nucleus/edge phone features |
+| phone posteriors | HuBERT forced aligner, **base** model (`models/hubert-base`: the shared encoder, ~109 MB, and its heads, ~19 MB) | per-frame phone probabilities; nucleus/edge phone features |
 | boundary edge peaks + breath pauses | same base model | candidate boundary times; line-edge and breath cues |
 | edge peaks (second opinion) | HuBERT forced aligner, **combined** model (its heads in `models/hubert-combined`, ~14 MB, on the same encoder) | a second, independently trained set of boundary candidates |
 | full-song forced alignment | base (and, for English, combined) | the starting point for lines that are not anchored (the base alignment; the combined alignment when the base one collapsed on the line, see below); DP features |
@@ -27,16 +27,29 @@ A forced alignment can collapse on a held melisma: one syllable takes most of th
 
 ## Model file sizes
 
-The large models store their weights in reduced precision; the computation stays float32. HuBERT (both) and RMVPE keep every large weight as float16 behind a cast back to float32 (half the original size). The boundary model stores its MatMul weights as 8-bit integers (weight-only, a scale per block of 32) and the rest as float16. Measured on the three annotated songs against the float32 files, syllable MAE in ms (anchored / free):
+The large models store their weights in reduced precision; the computation stays float32. RMVPE and the HuBERT heads keep every large weight as float16 behind a cast back to float32 (half the original size). The shared encoder and the boundary model store their MatMul weights as 8-bit integers (weight-only, a scale per block of 32) and the rest as float16.
 
-| Method | float32 models | shipped | int8 HuBERT too (not shipped) |
+**The encoder in 8 bits** is 109 MB instead of 189. Its outputs move by less than 1%. Mean error in ms, float16 -> 8 bits, anchored / free (MUSDB18: lines pinned at both ends / free, word starts):
+
+| Method | 45 English songs (MUSDB18 test) | 10 Ritsu test songs | 3 annotated songs |
+|---|---|---|---|
+| guided (default) | 43.3 / 66.7 -> 43.3 / 66.8 | 9.7 / 10.3 -> 9.7 / 10.4 | 16.0 / 22.6 -> 16.1 / 22.7 |
+| trained | | 19.0 / 35.0 -> 19.1 / 35.0 | 14.2 / 19.4 -> 14.2 / 19.6 |
+| simple | | 27.2 / 40.7 -> 27.2 / 40.5 | 20.3 / 27.2 -> 20.4 / 29.3 |
+| analytic | | 27.6 / 46.5 -> 27.5 / 46.3 | 20.8 / 30.2 -> 21.0 / 31.3 |
+
+On the GPU it loads in half the time and runs about 10% slower; on the CPU a 20 s chunk takes 1.13 s instead of 0.91. `research/boundary/quantize_encoder.py` on the research branch makes it.
+
+Earlier measurement of the float16 files, on the three annotated songs against the float32 files, syllable MAE in ms (anchored / free). The last column had the heads in 8 bits as well:
+
+| Method | float32 models | float16 | int8 HuBERT, heads included (not shipped) |
 |---|---|---|---|
 | guided | 16.50 / 23.46 | 16.50 / 23.47 | 16.56 / 23.56 |
 | trained | 14.24 / 23.63 | 14.23 / 23.63 | 15.11 / 23.73 |
 | simple | 21.34 / 30.33 | 21.34 / 30.33 | 21.48 / 31.28 |
 | analytic | 26.51 / 38.37 | 26.61 / 38.34 | 26.43 / 38.05 |
 
-int8 HuBERT weights would save another 160 MB, but the forced alignments move enough to cost the trained and simple methods up to 1 ms. The guided row was measured before a later fix for pinned line ends (shipped now: 16.49 / 23.47). `scripts/onnx_weights.py` in the repository does the conversion (`fp16` or `int8`).
+The guided row was measured before a later fix for pinned line ends (shipped now: 16.49 / 23.47). `scripts/onnx_weights.py` in the repository does the conversion (`fp16` or `int8`).
 
 ## Cost
 
