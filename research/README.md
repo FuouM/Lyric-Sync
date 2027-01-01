@@ -128,6 +128,26 @@ Its greedy transcription of the same vocals has a word error rate of 29.0% (medi
 
 The solver is tuned to the shipped phone probabilities. That is why the encoder is now distilled behind the real heads instead (`encoder/`).
 
+### The shared encoder distilled to 10.9 MB: not good enough yet
+
+`encoder/distill_encoder.py train --size m --steps 12000 --head-from 5000` on 15.3 h of vocals (MUSDB18 training songs 7.2 h, GTSinger 6.1 h, Ritsu 2 h), 8-bit export, nothing pinned, each word capped at 1 s:
+
+| Songs | Shipped encoder (109 MB) | Small one | Small one, silence rule |
+|---|---|---|---|
+| 2 annotated | 20.6 ms | 25.9 ms | 22.0 ms |
+| 23 MUSDB tuning songs | 78.9 ms | 85.9 ms | 86.3 ms |
+| 22 held-out MUSDB songs | 58.0 ms | | 67.3 ms (+2.0 to +19.9 worse) |
+
+- On the tuning songs the loss is in the whole-song alignment: with that part from the shipped encoder they give 77.7 ms. The held-out songs are then still 4.6 ms worse.
+- It hears phones in digital silence. The silence rule (`encoder/silence_gate.patch`: frames 60 dB under the loudest are silence) repairs breaked_retro only. The held-out run applied it to the phone scores alone, not to the whole-song alignment.
+- Agreement on unseen songs stopped rising near step 6,000 while the training loss kept falling: probably too little data.
+- **Screen on all 23 tuning songs, not on 6.** The first 6 are easy (53.9 ms) and showed no loss. Preparing takes 3.3 s per song: `quick_evidence.ts <name> 99`, then `swap_evidence.ts <name> 99`. `HELD=1` on both runs the held-out songs.
+- Three held-out songs were looked at to find the cause (Carlos_Gonzalez, Easton_Ellises_Baumi, PR_Happy_Daze), so they are no longer a clean test.
+
+Not tried: the unused GTSinger recordings (about 8 h English, 5 h Japanese), pitch-shifted and sped-up MUSDB vocals, silent crops, and the 7-layer student (`--student layers`, about 77 MB).
+
+A finer boundary grid does not help by itself: the boundary model's curve resampled to 20, 5 and 2.5 ms gives 58.5, 58.1 and 58.1 ms on the held-out songs, against 58.2 ms at its own 10 ms.
+
 ### Solver ideas that did not hold on the held-out songs
 
 | Idea | Tuning songs | Held-out songs |

@@ -1,6 +1,7 @@
 // The model-made evidence (phones, edges, breaths, full-song alignments, boundary model) of the eight screening songs with the models now in
 // packages/lyricsync/models: <workspace>.<name>/evidence, for swap_evidence.ts. Pitch tracks and beats are copied from the workspace, and the models
 // are loaded once for all songs. Run this and swap_evidence.ts before preparing whole song sets with reprepare.ts.
+// HELD=1: the other half of the MUSDB songs instead (22), for swap_evidence.ts with HELD=1; only once the screen is good.
 // usage: bun research/eval/quick_evidence.ts <copy name> [<musdb songs, default 6>]
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -12,7 +13,8 @@ import { Session } from '../../packages/lyricsync/src/workspace/session.ts';
 const [name, count = '6'] = process.argv.slice(2);
 if (!name) throw new Error('usage: quick_evidence.ts <copy name> [<musdb songs>]');
 const ids: string[] = JSON.parse(fs.readFileSync('.cache/musdb/songs.json', 'utf8'));
-const workspaces = ['.cache/anno/breaked', '.cache/anno/breaked_retro', ...ids.filter((_, i) => i % 2 === 0).slice(0, Number(count)).map((id) => path.join('.cache/musdb/songs', id, 'ws'))];
+const HELD = process.env.HELD === '1';
+const workspaces = [...(HELD ? [] : ['.cache/anno/breaked', '.cache/anno/breaked_retro']), ...ids.filter((_, i) => i % 2 === (HELD ? 1 : 0)).slice(0, Number(count)).map((id) => path.join('.cache/musdb/songs', id, 'ws'))];
 const hubert = new HubertEncoder('gpu');
 const base = new HubertAligner('base', 'gpu', hubert);
 const combined = new HubertAligner('combined', 'gpu', hubert);

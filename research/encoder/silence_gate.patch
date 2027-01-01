@@ -1,0 +1,29 @@
+diff --git a/packages/lyricsync/src/evidence/hubert.ts b/packages/lyricsync/src/evidence/hubert.ts
+index 40dde20..4b5a072 100644
+--- a/packages/lyricsync/src/evidence/hubert.ts
++++ b/packages/lyricsync/src/evidence/hubert.ts
+@@ -355,6 +355,24 @@ export class HubertAligner {
+       if (isLast) break;
+     }
+ 
++    if (process.env.LYRICSYNC_GATE) {
++      const power = new Float64Array(totalFrames);
++      let loudest = 0;
++      for (let t = 0; t < totalFrames; t++) {
++        const from = Math.max(0, (t - 2) * this.hopSize), to = Math.min(audioSamples.length, (t + 3) * this.hopSize);
++        let sum = 0;
++        for (let i = from; i < to; i++) sum += audioSamples[i]! * audioSamples[i]!;
++        power[t] = sum / Math.max(1, to - from);
++        loudest = Math.max(loudest, power[t]!);
++      }
++      const floor = loudest * 10 ** (Number(process.env.LYRICSYNC_GATE) / 10);
++      for (let t = 0; t < totalFrames; t++) {
++        if (power[t]! >= floor) continue;
++        for (let v = 0; v < vocabSize; v++) frameLogits[v * totalFrames + t] = v === 0 ? 0 : -20;
++        edgeLogits[t] = -20;
++      }
++    }
++
+     return { frameLogits, edgeLogits, totalFrames, vocabSize };
+   }
+ 
