@@ -62,6 +62,8 @@ export interface LyricsStepProps {
   /** Resolves `input` ("sounds like" words or phones) and stores it for `word`; returns an error message or null. */
   onAddPronunciation: (word: string, input: string) => Promise<string | null>;
   onRemovePronunciation: (key: string) => void;
+  /** Hears the words of the vocal stem and returns them as lyrics text. Null while no vocal stem is chosen; left out, there is no button. */
+  onDraft?: (() => Promise<string>) | null;
 }
 /** Same key the server uses (pronunciationKey): lowercase, surrounding punctuation trimmed. */
 export const pronunciationKey = (word: string) => stripPunctuation(word.toLowerCase());
@@ -471,6 +473,9 @@ export function LyricsStep(props: LyricsStepProps) {
   const repeats = createMemo(() => findRepeatSuggestions(props.text, props.language ?? "en", props.check?.autoSplit ?? []));
   const [drafts, setDrafts] = createSignal<Record<string, string>>({});
   const [errors, setErrors] = createSignal<Record<string, string>>({});
+  /** "Draft from vocal": running, and how the last run ended. */
+  const [hearing, setHearing] = createSignal(false);
+  const [heard, setHeard] = createSignal<{ error: string | null } | null>(null);
   /** "Convert from Japanese text": running, and what the last run changed (or why it failed). */
   const [converting, setConverting] = createSignal(false);
   const [conversion, setConversion] = createSignal<{ changed: KanaLineChange[]; error?: string } | null>(null);
@@ -711,6 +716,28 @@ export function LyricsStep(props: LyricsStepProps) {
     setHoveredAutoSplit(null);
   };
 
+  /** Fills the empty editor with the words heard in the vocal stem, as one undoable edit. */
+  const draftFromVocal = async () => {
+    if (!view || hearing() || !props.onDraft) return;
+    setHearing(true);
+    setHeard(null);
+    try {
+      const text = await props.onDraft();
+      if (!view) return;
+      if (view.state.doc.toString().trim() !== "") {
+        setHeard({ error: "You typed lyrics while the vocal was being heard, so the draft was left out. Clear them and try again." });
+        return;
+      }
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: 0 }, userEvent: "input.draft" });
+      view.focus();
+      setHeard({ error: null });
+    } catch (e: unknown) {
+      setHeard({ error: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setHearing(false);
+    }
+  };
+
   /**
    * Rewrites the kanji/kana lines as romaji (server: Mecari): the selected lines, or the whole text when nothing is selected. Only
    * the lines that change are replaced, in one undoable edit; the side panel lists them to review.
@@ -893,6 +920,22 @@ export function LyricsStep(props: LyricsStepProps) {
             </span>
           </div>
           <div class="daw-cm-toolbar-right">
+            <Show when={props.onDraft !== undefined}>
+              <button
+                class="win-button ds-btn-xs"
+                title={
+                  !props.onDraft
+                    ? "Choose the vocal stem first (step 2)"
+                    : props.text.trim() !== ""
+                      ? "Only while there are no lyrics yet: clear them to draft again"
+                      : `Write down the words heard in the vocal stem${(props.language ?? "en") === "ja" ? ", in romaji" : ""}, for you to correct (Ctrl+Z undoes it)`
+                }
+                disabled={hearing() || !props.onDraft || props.text.trim() !== ""}
+                onClick={() => void draftFromVocal()}
+              >
+                <i class={`bi bi-${hearing() ? "hourglass-split" : "ear"}`} /> {hearing() ? "Listening…" : "Draft from vocal"}
+              </button>
+            </Show>
             <Show when={(props.language ?? "en") === "ja"}>
               <button
                 class="win-button ds-btn-xs"
@@ -946,6 +989,17 @@ export function LyricsStep(props: LyricsStepProps) {
 
         <Show when={props.check && !props.check.ok && props.check.error}>
           <div class="daw-wizard-error">{props.check?.error ?? ""}</div>
+        </Show>
+
+        <Show when={heard()}>
+          {(h) => (
+            <>
+              <header class="daw-section-title">Drafted from the vocal</header>
+              <Show when={h().error} fallback={<p class="daw-wizard-note">About one word in four is wrong or missing, and lines may break in the wrong place. Listen and correct it before you go on.</p>}>
+                <div class="daw-wizard-error">{h().error}</div>
+              </Show>
+            </>
+          )}
         </Show>
 
         <Show when={conversion()}>

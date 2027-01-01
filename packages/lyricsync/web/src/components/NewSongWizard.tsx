@@ -126,6 +126,14 @@ export function NewSongWizard(props: NewSongWizardProps) {
     }
     setTaps(next);
   };
+  /** A tempo set by hand outranks the taps, which would go on setting it: they go, the first downbeat they gave stays. */
+  const setBpmByHand = (v: string) => {
+    if (taps().length > 0) {
+      setDownbeatOfTaps(false);
+      changeTaps([]);
+    }
+    setBpm(v);
+  };
   const scaleTempo = (factor: number) => {
     if (tapped()) setTapScale(tapScale() * factor);
     else if (Number(bpm()) > 0) setBpm(String(Number((Number(bpm()) * factor).toFixed(3))));
@@ -214,12 +222,19 @@ export function NewSongWizard(props: NewSongWizardProps) {
       setMixHits(e.data);
       worker.terminate();
     };
+    // Without hits the taps stand as they are.
+    worker.onerror = (e) => {
+      e.preventDefault();
+      if (hitsWorker === worker) setMixHits([]);
+      worker.terminate();
+    };
     hitsWorker = worker;
     const request: HitsRequest = { samples, sampleRate: audio.sampleRate };
     worker.postMessage(request, [samples.buffer]);
   };
 
   const pickMix = (f: File | null) => {
+    setSubmitError(null);
     setMix(f);
     const old = mixUrl();
     if (old) URL.revokeObjectURL(old);
@@ -238,6 +253,7 @@ export function NewSongWizard(props: NewSongWizardProps) {
   };
 
   const pickVocal = (f: File | null) => {
+    setSubmitError(null);
     setVocal(f);
     const old = vocalUrl();
     if (old) URL.revokeObjectURL(old);
@@ -260,6 +276,16 @@ export function NewSongWizard(props: NewSongWizardProps) {
     }
   };
 
+  const draftLyrics = async (stem: File): Promise<string> => {
+    const form = new FormData();
+    form.set("vocal", stem);
+    form.set("language", language());
+    const res = await fetch("/api/wizard/draft", { method: "POST", body: form });
+    const data: unknown = await res.json();
+    if (!res.ok || !isRecord(data) || typeof data.text !== "string") throw new Error(isRecord(data) && typeof data.message === "string" ? data.message : `HTTP ${res.status}`);
+    return data.text;
+  };
+
   const valid = (s: number): string | null => {
     if (s === 0) {
       if (!ID_RE.test(id())) return "Song id: lowercase letters, digits, - or _.";
@@ -269,7 +295,8 @@ export function NewSongWizard(props: NewSongWizardProps) {
     } else if (s === 2) {
       const c = currentCheck();
       if (!c) return checking() ? "Checking the lyrics…" : "Type the lyrics.";
-      if (!c.ok) return "Fix the highlighted words first.";
+      // A problem without a word (a section time, say) is not highlighted in the text.
+      if (!c.ok) return c.error ?? c.issues.find((i) => i.word === "")?.message ?? "Fix the highlighted words first.";
     } else if (s === 3) {
       const b = Number(bpm());
       if (!(b >= 40 && b <= 260)) return "Tempo: 40–260 BPM (type it, or tap along).";
@@ -293,7 +320,7 @@ export function NewSongWizard(props: NewSongWizardProps) {
     form.set("firstDownbeat", downbeat());
     form.set("exactBpm", exactBpm() ? "1" : "0");
     form.set("tempoChanges", JSON.stringify(parseTempoRows(tempoRows()).changes));
-    form.set("beatPins", JSON.stringify(pinsOfBars(bars(), Number(bpm()))));
+    form.set("beatPins", JSON.stringify(pinsOfBars(bars(), Number(bpm()), parseTempoRows(tempoRows()).changes)));
     form.set("lyrics", lyrics());
     form.set("pronunciations", JSON.stringify(pronunciations()));
     form.set("mix", mix()!);
@@ -447,6 +474,7 @@ export function NewSongWizard(props: NewSongWizardProps) {
                 checking={checking()}
                 pronunciations={pronunciations()}
                 onAddPronunciation={addPronunciation}
+                onDraft={vocal() ? () => draftLyrics(vocal()!) : null}
                 onRemovePronunciation={(key) => {
                   const next = { ...pronunciations() };
                   delete next[key];
@@ -461,7 +489,7 @@ export function NewSongWizard(props: NewSongWizardProps) {
                 mixUrl={mixUrl()}
                 peaks={mixPeaks()}
                 bpm={bpm()}
-                onBpm={setBpm}
+                onBpm={setBpmByHand}
                 downbeat={downbeat()}
                 onDownbeat={(v) => {
                   setDownbeatOfTaps(false);

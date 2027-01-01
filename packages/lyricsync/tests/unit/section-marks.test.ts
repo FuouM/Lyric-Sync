@@ -51,6 +51,20 @@ describe('section times in the lyrics text', () => {
     const starts = sectionsFromOutline(outline, [{ start: 5, end: 10 }, { start: 30, end: 35 }], 60).map((s) => s.start);
     expect(starts).toEqual([0, 10, 25, 30]);
   });
+
+  test('leave room for an unmarked section after a marked one in the same gap', () => {
+    const at = (text: string) => sectionsFromOutline(lyricsSectionOutline(text), [{ start: 5, end: 10 }, { start: 30, end: 35 }], 60).map((s) => s.start);
+    expect(at('[A]\nhello\n[Break] @ 0:25\n[Solo]\n[B]\nhello\n')).toEqual([0, 25, 27.5, 30]);
+    expect(at('[A]\nhello\n[Break]\n[Fill]\n[Solo] @ 0:26\n[Rise]\n[B]\nhello\n')).toEqual([0, 10, 18, 26, 28, 30]);
+    // A time outside the gap is ignored.
+    expect(at('[A]\nhello\n[Break] @ 0:50\n[Solo]\n[B]\nhello\n')).toEqual([0, 10, 20, 30]);
+  });
+
+  test('a header needs a name', () => {
+    expect(splitSectionHeader('[   ]')).toBeNull();
+    expect(splitSectionHeader('[]')).toBeNull();
+    expect(splitSectionHeader('[ A ] @ 0:05')).toEqual({ name: 'A', time: '0:05' });
+  });
 });
 
 describe('marking sections in the player', () => {
@@ -94,6 +108,24 @@ describe('start windows in the aligners', () => {
     expect(Math.abs(decode([3, 5]) - 4)).toBeLessThan(0.05);
     // Impossible windows still leave a path.
     expect(Number.isFinite(decode([50, 40]))).toBe(true);
+  });
+
+  test('hold for a phrase sung from the very first frame', () => {
+    // "la" at 0 s, and a little less clearly at 4 s.
+    const at = (window?: StartWindow) => {
+      const frames = new Float32Array(2 * T);
+      const edges = new Float32Array(T).fill(-6);
+      for (let t = 0; t < T; t++) {
+        const sure = t < 50 ? 4 : t >= 400 && t < 450 ? 3.9 : -4;
+        frames[T + t] = sure;
+        frames[t] = -sure;
+      }
+      for (const e of [50, 400, 450]) edges[e] = 6;
+      const d = new AlignmentDecoder({ vocab, sampleRate: 44100, hopSize: 441 });
+      return d.decode(frames, edges, T / 100, ['SP', 'a', 'SP'], ['la'], [-1, 0, -1], true, new Map(window ? [[0, window]] : [])).words[0]!.start;
+    };
+    expect(at()).toBeLessThan(0.05);
+    expect(Math.abs(at([3, 5]) - 4)).toBeLessThan(0.05);
   });
 
   test('and in the whole-song aligner, where a pin still wins', () => {

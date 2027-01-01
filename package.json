@@ -4,6 +4,11 @@
   "type": "module",
   "license": "Apache-2.0",
   "workspaces": ["packages/beatsync", "packages/lyricsync", "packages/lyricsync/web"],
+  "exports": {
+    "./song-folder": "./packages/lyricsync/src/song-folder.ts",
+    "./formats": "./packages/lyricsync/src/formats/index.ts",
+    "./package.json": "./package.json"
+  },
   "trustedDependencies": ["onnxruntime-node"],
   "scripts": {
     "postinstall": "bun run --cwd packages/beatsync build",

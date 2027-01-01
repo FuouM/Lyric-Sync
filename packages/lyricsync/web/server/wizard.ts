@@ -39,6 +39,8 @@ import {
 } from "../../src/index.ts";
 import type { BeatsDocument, ConsensusLine } from "../../src/index.ts";
 import { isRecord, isStringArray } from "../../src/guards.ts";
+import { parseWav, resample, toMono } from "../../src/audio/audio.ts";
+import { draftLyrics } from "../../src/draft.ts";
 import { dictionaryG2P, japaneseLyricsToRomaji, type KanaConversion } from "../../src/lyrics/index.ts";
 import { findSongDir, readPromptManifest, readSongPrompt, SONG_ID_RE, songDir, songFolderPaths, songInputs, withBeatMap, type GridMode, type SongsRoots } from "../../src/song-folder.ts";
 
@@ -104,6 +106,15 @@ export function checkLyrics(text: string, language: Language, pronunciations: Pr
 
 /** Validates hand-added pronunciations: keys as pronunciationKey makes them, phones from the dictionary's inventory. */
 export type JapaneseConversionResult = ({ ok: true } & KanaConversion) | { ok: false; error: string };
+
+/** "Draft from vocal": the words of a vocal stem (WAV) as lyrics text (Japanese in romaji), for the user to correct. */
+export async function draftFromVocal(vocal: File, language: Language): Promise<string> {
+  const { samples, channels, sampleRate } = parseWav(await vocal.arrayBuffer());
+  const mono = toMono(samples, channels);
+  const { text } = await draftLyrics(sampleRate === 44100 ? mono : resample(mono, sampleRate, 44100), { language });
+  if (text === "") throw new Error("No words were heard in the vocal stem.");
+  return text;
+}
 
 // "Convert from Japanese text": kanji/kana lines -> romaji the wizard can check (src/lyrics/kana.ts, Mecari's WebAssembly
 // build). Lines already in romaji, comments, [Sections] and @pronunciations are kept as they are.
@@ -341,7 +352,8 @@ export function calibrationFromSolve(def: LyricsDefinition, solved: ConsensusLin
 
 /**
  * One section per `[Section]` header, tiling the song. A section with lines starts at its first line (the first section at 0).
- * Sections without lines (instrumental: intro, interlude, outro) share the gap between the lines around them evenly.
+ * Sections without lines (instrumental: intro, interlude, outro) lie in the gap between the lines around them: one with a rough time on its
+ * header that is inside the gap starts there, the others share what is left between those times evenly.
  * `lines` are the song's lyric lines in order; lines before the first header belong to no section.
  */
 export function sectionsFromOutline(outline: SectionOutline[], lines: Array<{ start: number; end: number }>, songEnd: number) {
@@ -362,11 +374,15 @@ export function sectionsFromOutline(outline: SectionOutline[], lines: Array<{ st
     const prev = entries[k - 1];
     const gapStart = prev ? lines[prev.first + prev.count - 1]!.end : 0;
     const gapEnd = j < entries.length ? lines[entries[j]!.first]!.start : songEnd;
-    for (let m = k; m < j; m++) {
-      const even = gapStart + ((gapEnd - gapStart) * (m - k)) / (j - k);
-      // A rough time typed on the header beats an even share, as long as it lies in the gap.
-      const at = m === 0 ? undefined : entries[m]!.at;
-      starts[m] = at !== undefined && at < gapEnd && at >= (m > k ? starts[m - 1]! : gapStart) ? at : Math.max(even, m > k ? starts[m - 1]! : even);
+    starts[k] = gapStart;
+    let from = k;
+    for (let m = k; m <= j; m++) {
+      // The song's first section starts at 0 whatever its header says.
+      const at = m === j ? gapEnd : m === 0 ? undefined : entries[m]!.at;
+      if (at === undefined || at < starts[from]! || (m < j && at >= gapEnd)) continue;
+      for (let i = from + 1; i < m; i++) starts[i] = starts[from]! + ((at - starts[from]!) * (i - from)) / (m - from);
+      if (m < j) starts[m] = at;
+      from = m;
     }
     k = j;
   }

@@ -126,10 +126,19 @@ export class AlignmentDecoder {
     const backtrackS = new Int16Array(S * T).fill(-1);
     const currPhMaxProbLog = new Float32Array(S).fill(-Infinity);
 
-    dp[0] = probLog[0]!;
+    /** The window of each phone that starts a word with one. */
+    const windowOf: Array<StartWindow | undefined> = new Array(S).fill(undefined);
+    if (wordWindows.size > 0) {
+      for (let s = 0; s < S; s++) {
+        if (s === 0 || phIdxToWordIdx[s - 1] !== phIdxToWordIdx[s]) windowOf[s] = wordWindows.get(phIdxToWordIdx[s]!);
+      }
+    }
+    const missAt = (s: number, t: number): number => (windowOf[s] === undefined ? 0 : WINDOW_MISS_PER_SEC * startMissSec(windowOf[s]!, t * this.frameLength));
+
+    dp[0] = probLog[0]! - missAt(0, 0);
     currPhMaxProbLog[0] = probLog[0]!;
     if (phSeqId[0] === 0 && S > 1) {
-      dp[1] = probLog[1]!;
+      dp[1] = probLog[1]! - missAt(1, 0);
       currPhMaxProbLog[1] = probLog[1]!;
     }
 
@@ -139,14 +148,6 @@ export class AlignmentDecoder {
     for (let t = 0; t < T; t++) {
       edgeProbLog[t] = Math.log((edgeProb[t] ?? 0) + 1e-6);
       notEdgeProbLog[t] = Math.log(1.0 - (edgeProb[t] ?? 0) + 1e-6);
-    }
-
-    /** The window of each phone that starts a word with one. */
-    const windowOf: Array<StartWindow | undefined> = new Array(S).fill(undefined);
-    if (wordWindows.size > 0) {
-      for (let s = 0; s < S; s++) {
-        if (s === 0 || phIdxToWordIdx[s - 1] !== phIdxToWordIdx[s]) windowOf[s] = wordWindows.get(phIdxToWordIdx[s]!);
-      }
     }
 
     const maxIndices = new Int8Array(S);
@@ -161,8 +162,7 @@ export class AlignmentDecoder {
       for (let s = 0; s < S; s++) {
         const p1 = dp[prev + s]! + probLog[cur + s]! + notEdgeLogT;
 
-        const window = windowOf[s];
-        const miss = window === undefined ? 0 : WINDOW_MISS_PER_SEC * startMissSec(window, t * this.frameLength);
+        const miss = missAt(s, t);
 
         const p2 = s > 0 ? dp[prev + s - 1]! + probLog[cur + s - 1]! + edgeLogT + currPhMaxProbLog[s - 1]! * tFactor - miss : -Infinity;
 

@@ -76,6 +76,18 @@ describe('solveGuided', () => {
     expect(times(early.lines, 1)[1]).toBe(2.6);
   });
 
+  test('the first line gets finite, increasing times when it is pinned to end before its aligned syllables', () => {
+    const m = model([]);
+    // The aligner puts the last word at 4.5, the user pins the line to 1.0-1.9: every candidate of that word lies after the pinned end.
+    const e = evidence({ boundary: m });
+    const sliced = { 0: { base: structuredClone(e.fullBase[0]!), combined: structuredClone(e.fullBase[0]!) } };
+    for (const line of [sliced[0].base, sliced[0].combined]) line.words.at(-1)!.syl = [[4.5, 4.7], [4.7, 4.9]];
+    const t = times(solveGuided({ evidence: e, anchors: { version: 1, lines: { '0': { start: 1.0, end: 1.9 } } }, sliced, guide: boundaryGuide(m) }).lines, 0);
+    expect(t[0]).toBe(1.0);
+    expect(t.at(-1)).toBe(1.9);
+    for (let i = 1; i < t.length; i++) expect(t[i]!).toBeGreaterThan(t[i - 1]!);
+  });
+
   test('an unpinned line that would run past the next line\'s pinned start is moved to sit before it', () => {
     const m = model([]);
     // Line 0 sits at 1.0-3.0 in the evidence; line 1 is pinned to start at 2.0. The pin is the measurement, so line 0 moves, whole, before it.

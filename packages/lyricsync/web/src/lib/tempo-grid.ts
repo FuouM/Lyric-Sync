@@ -78,6 +78,20 @@ export function tempoAt(t: number, bpm: number, changes: readonly TempoChange[])
   return out;
 }
 
+/** Beats from the start of the song to `t`, at the base tempo and then at that of each change before `t`. `changes` is sorted by time. */
+export function beatsUntil(t: number, bpm: number, changes: readonly TempoChange[]): number {
+  let beats = 0;
+  let from = 0;
+  let tempo = bpm;
+  for (const c of changes) {
+    if (c.at >= t) break;
+    beats += ((c.at - from) * tempo) / 60;
+    from = c.at;
+    tempo = c.bpm;
+  }
+  return beats + ((t - from) * tempo) / 60;
+}
+
 /**
  * Beat times in [0, end] of the grid whose beat 0 is at `downbeat`. Each stretch has its own period: the stretch of the
  * tempo at the downbeat, then one from each later change (a change starts a beat of its own). Before the downbeat the

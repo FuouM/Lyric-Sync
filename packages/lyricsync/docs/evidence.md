@@ -14,7 +14,7 @@ The two devices give the same evidence up to float rounding (f0 within 0.0001 Hz
 | edge peaks (second opinion) | HuBERT forced aligner, **combined** model (its heads in `models/hubert-combined`, ~14 MB, on the same encoder) | a second, independently trained set of boundary candidates |
 | full-song forced alignment | base (and, for English, combined) | the starting point for lines that are not anchored (the base alignment; the combined alignment when the base one collapsed on the line, see below); DP features |
 | per-line forced alignment | base (and, for English, combined), run on the audio cut to an anchored line | the starting point and features for anchored lines (computed on demand, cached; same collapse rule) |
-| f0 contour + notes | RMVPE (`models/rmvpe`, ~181 MB in two parts), despiked and segmented | pitch-change boundaries, voicing |
+| f0 contour + notes | RMVPE (`models/rmvpe`, ~92 MB in two parts), despiked and segmented | pitch-change boundaries, voicing |
 | onset notes | Swift-F0 (`models/swift-f0`, ~0.1 MB) | note onsets |
 | sustained notes | HarmoF0 (`models/harmof0`, ~5.5 MB), smoothed | sustained-note segmentation |
 | boundary frames + queries | the syllable-boundary model (`models/boundary`, ~6 MB: a head on the shared encoder, trained on GTSinger and the Namine Ritsu database), see [guided.md](guided.md) | the guided solver's score for every boundary candidate |
@@ -27,7 +27,7 @@ A forced alignment can collapse on a held melisma: one syllable takes most of th
 
 ## Model file sizes
 
-The large models store their weights in reduced precision; the computation stays float32. RMVPE and the HuBERT heads keep every large weight as float16 behind a cast back to float32 (half the original size). The shared encoder and the boundary model store their MatMul weights as 8-bit integers (weight-only, a scale per block of 32) and the rest as float16.
+The large models store their weights in reduced precision; the computation stays float32. The HuBERT heads and RMVPE's recurrent part keep every large weight as float16 behind a cast back to float32 (half the original size). RMVPE's convolutions store their weights as 8-bit integers with a scale per output channel, which onnxruntime expands to float32 when it loads the model. The shared encoder and the boundary model store their MatMul weights as 8-bit integers (weight-only, a scale per block of 32) and the rest as float16.
 
 **The encoder in 8 bits** is 109 MB instead of 189. Its outputs move by less than 1%. Mean error in ms, float16 -> 8 bits, anchored / free (MUSDB18: lines pinned at both ends / free, word starts):
 
@@ -40,6 +40,7 @@ The large models store their weights in reduced precision; the computation stays
 
 On the GPU it loads in half the time and runs about 10% slower; on the CPU a 20 s chunk takes 1.13 s instead of 0.91. `research/boundary/quantize_encoder.py` on the research branch makes it.
 
+**RMVPE in 8 bits** is 90 MB instead of 179, at the same speed. Its pitch moves by 0.05 cents (median), at most 0.08% of a song's frames change between voiced and unvoiced, and with nothing pinned 7 of 14118 syllables in 48 songs move by more than 20 ms. `research/boundary/int8_conv_storage.py` on the research branch makes it.
 Earlier measurement of the float16 files, on the three annotated songs against the float32 files, syllable MAE in ms (anchored / free). The last column had the heads in 8 bits as well:
 
 | Method | float32 models | float16 | int8 HuBERT, heads included (not shipped) |

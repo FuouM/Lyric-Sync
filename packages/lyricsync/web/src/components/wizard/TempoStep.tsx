@@ -9,7 +9,7 @@ import { barsGrid, MAX_BPM, MIN_BPM, parseTempoRows, tempoAt, tempoGrid, tempoOf
 import { LcdDigits } from "soulwindow/solid/pro";
 import { readTokens } from "soulwindow/runtime";
 import { persistedSignal } from "../../lib/persisted-signal";
-import { addTap, drifts, MIN_TAPS, tapGrid, type TapGrid, type TappedBar } from "../../lib/tap-tempo";
+import { addTap, drifts, MAX_TAP_GAP, MIN_TAPS, tapGrid, type TapGrid, type TappedBar } from "../../lib/tap-tempo";
 import type { Hit } from "../../lib/hits";
 import { drawPeaks, fitCanvas } from "../../lib/wave";
 import { swState } from "../../soulwindow";
@@ -139,6 +139,7 @@ export function TempoStep(props: TempoStepProps) {
     const pause = lastTap !== null && wall - lastTap.wall > TAP_RESET_MS;
     const previous = pause ? null : (lastTap?.at ?? null);
     lastTap = { wall, at };
+    dropClicks();
     setFlash(flash() + 1);
     if (clock === "song" && target < 0) {
       setTapRun(null);
@@ -157,6 +158,11 @@ export function TempoStep(props: TempoStepProps) {
       props.onBpm(String(grid.steadyBpm));
     }
   };
+  const scale = (factor: number) => {
+    props.onScale(factor);
+    // Beats counted without the song have given their tempo: the next tap starts a new count instead of bringing the old tempo back.
+    if (tapRun()?.clock === "wall" && tapRun()!.target < 0) resetTaps();
+  };
   /** How early (negative) or late each of the last taps was, around the tapper's own average, in ms. */
   const tapPlot = createMemo(() => {
     const { grid } = shown();
@@ -172,6 +178,8 @@ export function TempoStep(props: TempoStepProps) {
     if (!grid || grid.taps.length < 8) return "Keep tapping.";
     const pace = drifts(grid) ? `Drifts from ${grid.low.toFixed(0)} to ${grid.high.toFixed(0)} BPM.` : "Steady.";
     if (tapRun()) return pace;
+    const end = props.bars.at(-1)?.at;
+    if (end !== undefined && grid.taps.at(-1)!.at - end > (MAX_TAP_GAP * 60) / grid.bpm) return `${pace} The taps after ${formatTimecode(end)} are too far from the others to count the beats between: tap through the gap.`;
     const wrongMode = drifts(grid) && !props.exact && !props.follow ? " Follow the song instead." : "";
     if (!props.snap) return pace + wrongMode;
     if (!props.hits) return `${pace}${wrongMode} Looking for hits in the song…`;
@@ -234,7 +242,9 @@ export function TempoStep(props: TempoStepProps) {
   const onKey = (e: KeyboardEvent) => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
     const k = e.key.toLowerCase();
-    if (k === " ") tap();
+    if (k === " ") {
+      if (!e.repeat) tap();
+    }
     else if (k === "p") togglePlay();
     else if (k === "d") markDownbeat(audio.currentTime);
     else if (k === "r") resetTaps();
@@ -545,8 +555,8 @@ export function TempoStep(props: TempoStepProps) {
           <div class="daw-field">
             <span>BPM</span>
             <input class="daw-num" value={props.bpm} onInput={(e) => props.onBpm(e.currentTarget.value)} />
-            <button class="win-button ds-btn-sm" title="Half tempo" onClick={() => props.onScale(0.5)}>×½</button>
-            <button class="win-button ds-btn-sm" title="Double tempo" onClick={() => props.onScale(2)}>×2</button>
+            <button class="win-button ds-btn-sm" title="Half tempo" onClick={() => scale(0.5)}>×½</button>
+            <button class="win-button ds-btn-sm" title="Double tempo" onClick={() => scale(2)}>×2</button>
             <button class="win-button ds-btn-sm" title="Clear the taps (R)" onClick={resetTaps}>Reset</button>
           </div>
           <p class="daw-wizard-note">

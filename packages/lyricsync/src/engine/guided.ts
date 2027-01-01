@@ -511,26 +511,25 @@ export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: Bounda
   const D: GuidedDesign = { ...GUIDED_DESIGN, ...GUIDED_DESIGN_BY_LANG[input.evidence.language], ...input.design };
   const baseGuideScale = GUIDE_SCALE_BY_LANG[input.evidence.language];
   const { consensus: rawConsensus, linePins, ev } = prepareSolve(input, { guardConsensus: input.guide !== null });
-  const { lines: consensus } = input.guide !== null
-    ? rescueLinesWithNeuralAlign(rawConsensus, linePins, input.evidence.boundary, {
-        posteriors: input.evidence.posteriors,
-        nucleusFor: input.evidence.nucleusFor,
-        f0Hz: input.evidence.f0Hz,
-        rmvpeNotes: input.evidence.rmvpeNotes,
-        harmoNotes: input.evidence.harmoNotes,
-      })
-    : { lines: rawConsensus };
+  const { boundary, posteriors, nucleusFor, fullBase, fullCombined, f0Hz, rmvpeNotes, harmoNotes } = input.evidence;
+  const pins = linePins.map((lp) => lp.pins);
+  let globalTimes: number[][] | null = null;
   if (D.globalPrior > 0 && input.guide !== null) {
-    const { boundary, posteriors, nucleusFor, fullBase, fullCombined } = input.evidence;
-    const pins = linePins.map((lp) => lp.pins);
     const opinions = [
       fullBase.map((l, i) => getBoundaryTimes(linePins[i]!.isAnchored ? input.sliced[i]!.base : l)),
       (fullCombined ?? []).map((l, i) => getBoundaryTimes(linePins[i]!.isAnchored ? input.sliced[i]!.combined ?? l : l)),
     ];
-    globalBoundaryTimes(consensus, boundary, posteriors, nucleusFor, opinions, pins, input.align, input.startWindows)?.forEach((times, i) => {
-      consensus[i] = writeBoundaryTimes(consensus[i]!, times);
-      pinLineBoundaries(consensus[i]!, pins[i]!);
+    globalTimes = globalBoundaryTimes(rawConsensus, boundary, posteriors, nucleusFor, opinions, pins, input.align, input.startWindows);
+  }
+  let consensus = rawConsensus;
+  if (globalTimes !== null) {
+    consensus = rawConsensus.map((line, i) => {
+      const placed = writeBoundaryTimes(line, globalTimes[i]!);
+      pinLineBoundaries(placed, pins[i]!);
+      return placed;
     });
+  } else if (input.guide !== null) {
+    consensus = rescueLinesWithNeuralAlign(rawConsensus, linePins, boundary, { posteriors, nucleusFor, f0Hz, rmvpeNotes, harmoNotes }).lines;
   }
   const eighths = eighthGrid(ev.events, D);
   const order = linePins.map((_, i) => i).sort((a, b) => linePins[a]!.lineIndex - linePins[b]!.lineIndex);
@@ -547,12 +546,9 @@ export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: Bounda
       const line = lines[lp.lineIndex]!;
       const skeleton = buildLineSkeleton(line, lp.lineIndex, ev, lp.pins);
       if (input.guide !== null) addGuideCandidates(skeleton, lp.pins, input.guide);
-      const prev = lines[lp.lineIndex - 1];
-      if (prev !== undefined) {
-        const prevSyl = prev.words[prev.words.length - 1]!.syl!;
-        // After the previous line's last syllable start, and after its end when the user pinned that end.
-        keepAfter(skeleton, lp.pins, Math.max(prevSyl[prevSyl.length - 1]![0] + D.minSylSec, pinnedEnd.get(lp.lineIndex - 1) ?? -Infinity), D);
-      }
+      // After the previous line's last syllable start, and after its end when the user pinned that end.
+      const prevStart = lines[lp.lineIndex - 1]?.words.at(-1)!.syl!.at(-1)![0] ?? -Infinity;
+      keepAfter(skeleton, lp.pins, Math.max(prevStart + D.minSylSec, pinnedEnd.get(lp.lineIndex - 1) ?? -Infinity), D);
       const le = lineEvents(skeleton, eighths, D);
       const u = unaryRows(skeleton, le, lp.pins, input.guide, D, guideScale);
       pruneCandidates(skeleton, u, lp.pins, D, 64);
