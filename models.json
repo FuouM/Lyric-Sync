@@ -46,9 +46,9 @@
     },
     {
       "path": "packages/lyricsync/models/rmvpe/rmvpe.encoder.onnx",
-      "asset": "lyricsync.rmvpe.rmvpe.encoder.onnx",
-      "sha256": "64be0637238b71acb4cbc4c2029159480348a8bd38efba5b128dfef98f760000",
-      "size": 178697800
+      "asset": "lyricsync.rmvpe.encoder.int8.onnx",
+      "sha256": "47bbf168026e7f39fb49feb687ea6a30e3cbcef394f86a92a121df2c01d6ea9e",
+      "size": 89654277
     },
     {
       "path": "packages/lyricsync/models/rmvpe/rmvpe.recurrent.onnx",
@@ -61,6 +61,48 @@
       "asset": "lyricsync.swift-f0.swift_f0.onnx",
       "sha256": "6385e8c2ebc3872e82c9ff5946228de44cd3be77a750ea53698b7dbfe94b0a22",
       "size": 135090
+    },
+    {
+      "path": "packages/lyricsync/models/lyrics-draft/encoder.onnx",
+      "asset": "lyricsync.lyrics-draft.encoder.onnx",
+      "sha256": "a7f49911637bc67de71a2e559a1f876e28fefd2911e5ac1b452ba7f64576a500",
+      "size": 66787672,
+      "optional": true
+    },
+    {
+      "path": "packages/lyricsync/models/lyrics-draft/context.onnx",
+      "asset": "lyricsync.lyrics-draft.context.onnx",
+      "sha256": "32f5e2579e267be263cd2c2151c9257951a94c6b1934459733aa3361197bd801",
+      "size": 1617766,
+      "optional": true
+    },
+    {
+      "path": "packages/lyricsync/models/lyrics-draft/tokens.onnx",
+      "asset": "lyricsync.lyrics-draft.tokens.onnx",
+      "sha256": "060d92a6eb7c42351a947cee47cebf431052a9c847621a4fce9d6cd36fdc2dc8",
+      "size": 1086124,
+      "optional": true
+    },
+    {
+      "path": "packages/lyricsync/models/lyrics-draft-ja/encoder.onnx",
+      "asset": "lyricsync.lyrics-draft-ja.encoder.onnx",
+      "sha256": "735493a183f6f491bc8685e93446d85e68f9740c9022ba7aef4058c0f8688a13",
+      "size": 72225991,
+      "optional": true
+    },
+    {
+      "path": "packages/lyricsync/models/lyrics-draft-ja/context.onnx",
+      "asset": "lyricsync.lyrics-draft-ja.context.onnx",
+      "sha256": "d5144858dc9c438fdf58e9d9cb39de6d7ca48fbbb8f24d0a6952fd6defc6d21e",
+      "size": 5570914,
+      "optional": true
+    },
+    {
+      "path": "packages/lyricsync/models/lyrics-draft-ja/tokens.onnx",
+      "asset": "lyricsync.lyrics-draft-ja.tokens.onnx",
+      "sha256": "f66117e4166651cf23e1f828da1c05352693f33369c0580af8276dc3ca2f0b3e",
+      "size": 4247479,
+      "optional": true
     },
     {
       "path": "packages/lyricsync/models/transkun/score.onnx",

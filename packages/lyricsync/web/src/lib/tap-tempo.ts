@@ -3,9 +3,13 @@
 // song (hits.ts) after the tapper's own steady delay is taken off, and give either one tempo for the whole song or the time of every
 // bar for a song that drifts. Times are seconds. The method is the BPM tapper of Probable Audio Editor (packages/core/tap.ts).
 import type { Hit } from "./hits.ts";
-import type { BeatPin } from "./tempo-grid.ts";
+import { beatsUntil, type BeatPin, type TempoChange } from "./tempo-grid.ts";
 
 export const MIN_TAPS = 4;
+/** Beats without a tap that the taps around them still tell the time of. Over a longer gap no bar is made up. */
+export const MAX_TAP_GAP = 8;
+/** The beats in a gap can be counted when the tempo leaves the count off by less than this. */
+const COUNT_ERROR = 0.35;
 
 export interface PlacedTap {
   /** Which beat, counted from the first tap. A fraction when one tapped more often than the beat. */
@@ -222,18 +226,35 @@ export interface TappedBar extends BeatPin {
   snapped: boolean;
 }
 
-/** The bars the taps cover, every 4th beat from the first downbeat `downbeat` (seconds); no bar is before 0 s. */
+/** The taps around the downbeat whose beats can be counted from it: up to a gap so long that the song's tempo may have moved by a beat. */
+function countedTaps(grid: TapGrid, downbeat: number): PlacedTap[] {
+  const unsure = (drifts(grid) ? (grid.high - grid.low) / 2 : 3 * grid.error) / grid.bpm;
+  const runs: PlacedTap[][] = [[grid.taps[0]!]];
+  for (const t of grid.taps.slice(1)) {
+    const run = runs.at(-1)!;
+    const gap = t.beat - run.at(-1)!.beat;
+    if (gap > MAX_TAP_GAP && gap * unsure > COUNT_ERROR) runs.push([t]);
+    else run.push(t);
+  }
+  const distance = (run: PlacedTap[]) => Math.min(...run.map((t) => Math.abs(t.at - downbeat)));
+  return runs.reduce((a, b) => (distance(b) < distance(a) ? b : a));
+}
+
+/** The bars the taps cover, every 4th beat from the first downbeat `downbeat` (seconds); no bar is before 0 s or in a gap without taps. */
 export function tappedBars(grid: TapGrid, downbeat: number): TappedBar[] {
-  const first = grid.taps[0]!.beat;
-  const last = grid.taps.at(-1)!.beat;
+  const taps = countedTaps(grid, downbeat);
+  const first = taps[0]!.beat;
+  const last = taps.at(-1)!.beat;
   // The number of the beat that is the downbeat, on the pulse of the taps nearest to it.
-  const near = [...grid.taps].sort((a, b) => Math.abs(a.at - downbeat) - Math.abs(b.at - downbeat)).slice(0, 5);
+  const near = [...taps].sort((a, b) => Math.abs(a.at - downbeat) - Math.abs(b.at - downbeat)).slice(0, 5);
   const pulse = line(near);
   const one = Math.round((downbeat - pulse.at) / pulse.slope);
   const bars: TappedBar[] = [];
   for (let beat = one + 4 * Math.ceil((first - one) / 4); beat <= last; beat += 4) {
-    const own = grid.taps.find((t) => t.beat === beat && t.snapped);
-    const at = beat === one ? downbeat : (own?.at ?? pulseAt(grid.taps, beat));
+    const next = taps.findIndex((t) => t.beat >= beat);
+    if (next > 0 && taps[next]!.beat !== beat && taps[next]!.beat - taps[next - 1]!.beat > MAX_TAP_GAP) continue;
+    const own = taps.find((t) => t.beat === beat && t.snapped);
+    const at = beat === one ? downbeat : (own?.at ?? pulseAt(taps, beat));
     if (at >= 0 && at > (bars.at(-1)?.at ?? -1)) bars.push({ beat: beat - one, at, snapped: own !== undefined || beat === one });
   }
   return bars;
@@ -241,12 +262,13 @@ export function tappedBars(grid: TapGrid, downbeat: number): TappedBar[] {
 
 /**
  * The bars as beat pins for the beat tracker, whose beat 0 is the first beat of the song: the beats before the first bar are counted
- * at `bpm`. When the taps are on hits, a bar without one is left out: the tracker finds it between its neighbours better than a tap.
+ * at `bpm` and the tempo `changes` before it. When the taps are on hits, a bar without one is left out: the tracker finds it between its
+ * neighbours better than a tap.
  */
-export function pinsOfBars(bars: readonly TappedBar[], bpm: number): BeatPin[] {
+export function pinsOfBars(bars: readonly TappedBar[], bpm: number, changes: readonly TempoChange[] = []): BeatPin[] {
   const pinned = bars.some((b) => b.snapped && b.beat !== 0) ? bars.filter((b) => b.snapped) : bars;
   const first = pinned[0];
   if (!first) return [];
-  const pickup = Math.floor((first.at * bpm) / 60 + 0.02);
+  const pickup = Math.floor(beatsUntil(first.at, bpm, changes) + 0.02);
   return pinned.map((b) => ({ beat: b.beat - first.beat + pickup, at: Number(b.at.toFixed(3)) }));
 }

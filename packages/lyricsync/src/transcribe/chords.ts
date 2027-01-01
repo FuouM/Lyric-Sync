@@ -124,9 +124,11 @@ export function decodeChords(p: ChordProbabilities): HeardChord[] {
 /** The chords of a mono song at 22050 Hz. It runs on the CPU, where the networks take a few seconds for a song. */
 export async function hearChords(x: Float32Array): Promise<HeardChord[]> {
   const session = await ort.InferenceSession.create(modelFile('lv-chordia', 'chords.onnx'), { executionProviders: ['cpu'], graphOptimizationLevel: 'all' });
-  const spectrogram = chordSpectrogram(x);
-  const out = await session.run({ spectrogram: new ort.Tensor('float32', spectrogram, [1, spectrogram.length / CQT_BANDS, CQT_BANDS]) });
-  const heads = Object.fromEntries(Object.keys(HEADS).map((name) => [name, out[name]!.data as Float32Array])) as ChordProbabilities;
-  await session.release();
-  return decodeChords(heads);
+  try {
+    const spectrogram = chordSpectrogram(x);
+    const out = await session.run({ spectrogram: new ort.Tensor('float32', spectrogram, [1, spectrogram.length / CQT_BANDS, CQT_BANDS]) });
+    return decodeChords(Object.fromEntries(Object.keys(HEADS).map((name) => [name, out[name]!.data as Float32Array])) as ChordProbabilities);
+  } finally {
+    await session.release();
+  }
 }

@@ -58,7 +58,8 @@ export function splitSectionHeader(line: string): { name: string; time: string |
     head = line.slice(0, at).trimEnd();
     time = line.slice(at + 1).trim();
   }
-  return head.length > 2 && head.startsWith('[') && head.endsWith(']') ? { name: head.slice(1, -1).trim(), time } : null;
+  const name = head.startsWith('[') && head.endsWith(']') ? head.slice(1, -1).trim() : '';
+  return name.length > 0 ? { name, time } : null;
 }
 
 /** A rough time as typed after a section header: `1:05`, `1:05.5` or `65` (seconds). Null when it is none of these. */
