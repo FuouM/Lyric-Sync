@@ -148,6 +148,26 @@ Not tried: the unused GTSinger recordings (about 8 h English, 5 h Japanese), pit
 
 A finer boundary grid does not help by itself: the boundary model's curve resampled to 20, 5 and 2.5 ms gives 58.5, 58.1 and 58.1 ms on the held-out songs, against 58.2 ms at its own 10 ms.
 
+### Whisper tiny with a trained connector: 18 MB and the same timing in English
+
+A frozen Whisper tiny encoder behind a small connector that is trained to give the shared encoder's outputs to the frozen heads. The file replaces `hubert-base/encoder.onnx` as it is. Nothing pinned, prepared on the CPU, each error capped at 1 s:
+
+| Songs | Shipped encoder (109 MB) | Whisper tiny (18 MB) |
+|---|---|---|
+| 2 annotated | 20.6 ms | 19.6 ms |
+| 23 MUSDB tuning songs | 78.9 ms | 76.7 ms (13 better, 9 worse) |
+| 22 MUSDB held-out songs | 58.2 ms | 58.9 ms (14 better, 7 worse; change -2.9 to +5.7) |
+| suika_retro (Japanese, 1 song) | 25.3 ms | 25.1 ms |
+| 10 Ritsu songs (Japanese, synthetic voice) | 6.6 ms | 8.4 ms (10 worse) |
+| 30 s of audio on 6 CPU threads | 1.77 s | 0.26 s |
+
+- **It is not known which vocals this file was fitted on.** If MUSDB test songs were among them, the two MUSDB rows are too good. `encoder/leak.py` compares how well it copies the shared encoder per song: a median near 0.72 for the test songs and 0.71 for the training songs, so no clear sign, and no proof either.
+- Pinned lines and the GPU are not tested.
+- Single songs still move: The_Sunshine_Garcia_Band 152 -> 241 ms and Motor_Tapes 47 -> 92 ms worse, Timboz 129 -> 86 ms better.
+- Without HarmoF0 (shipped encoder) the MUSDB songs gain 1.2 and 1.8 ms and the annotated songs lose 1.8 ms: the same as before, kept.
+
+`quick_evidence.ts` takes `DEVICE=cpu` (about 6.5 s per song with this encoder) and `MANIFEST=`; `japanese_screen.ts` takes `COPY=`.
+
 ### Solver ideas that did not hold on the held-out songs
 
 | Idea | Tuning songs | Held-out songs |

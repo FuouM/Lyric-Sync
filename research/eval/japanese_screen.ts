@@ -1,5 +1,6 @@
 // Free solve of the Ritsu songs under solver constants, from saved evidence (no model runs): syllable starts and line ends apart, in ms, each error
 // capped at 1 s, and the uncapped mean of the starts. Line ends at a rest and ends that tile into the next line are counted together.
+// COPY=<copy name>: the setting "new" solves with the phones, edges, alignment and boundary model of that copy (quick_evidence.ts with MANIFEST).
 // usage: bun research/eval/japanese_screen.ts <manifest.json>[#even|#odd] <constant>=<value>,... ...
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -22,12 +23,14 @@ for (const [i, s] of readTrainingManifest(manifest).entries()) {
   if (half !== undefined && i % 2 !== (half === 'odd' ? 1 : 0)) continue;
   const session = Session.open(s.workspace);
   const evidence = await loadEvidence(path.join(s.workspace, 'evidence'), path.resolve(s.workspace, session.manifest.vocal));
+  const copy = process.env.COPY ? await loadEvidence(path.join(`${s.workspace}.${process.env.COPY}`, 'evidence'), path.resolve(s.workspace, session.manifest.vocal)) : evidence;
   const truth: { lines: ConsensusLine[] } = JSON.parse(fs.readFileSync(s.calibrated, 'utf8'));
   const song = { id: s.id, starts: [] as number[][], ends: [] as number[][] };
   for (const v of variants) {
-    const constants = v === 'current' ? {} : Object.fromEntries(v.split(',').map((kv) => [kv.split('=')[0]!, Number(kv.split('=')[1])]));
+    const used = v === 'new' ? copy : evidence;
+    const constants = v === 'current' || v === 'new' ? {} : Object.fromEntries(v.split(',').map((kv) => [kv.split('=')[0]!, Number(kv.split('=')[1])]));
     for (const k of Object.keys(constants)) if (!(k in GLOBAL_ALIGN) && !(k in GUIDED_DESIGN)) throw new Error(`unknown constant ${k}`);
-    const { lines } = solveGuided({ evidence, anchors: emptyAnchors(), sliced: {}, guide: boundaryGuide(evidence.boundary), design: { ...constants, beatSnapSec: 0 }, align: constants });
+    const { lines } = solveGuided({ evidence: used, anchors: emptyAnchors(), sliced: {}, guide: boundaryGuide(used.boundary), design: { ...constants, beatSnapSec: 0 }, align: constants });
     if (lines.length !== truth.lines.length) throw new Error(`${s.id}: ${lines.length} lines for ${truth.lines.length}`);
     song.starts.push(lines.flatMap((l, li) => l.words.flatMap((w, wi) => w.syl!.map((x, k) => 1000 * Math.abs(x[0] - truth.lines[li]!.words[wi]!.syl![k]![0])))));
     song.ends.push(lines.map((l, li) => 1000 * Math.abs(l.words.at(-1)!.syl!.at(-1)![1] - truth.lines[li]!.words.at(-1)!.syl!.at(-1)![1])));

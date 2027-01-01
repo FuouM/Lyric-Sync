@@ -1,5 +1,6 @@
 // Which part of the evidence makes the free solve better or worse: the evidence of two prepared copies of the same songs (reprepare.ts), with one
 // part at a time taken from the second. Annotated songs and the tuning half of the MUSDB songs; mean error in ms of the word starts, each capped at 1 s.
+// "no harmoNotes", "no harmoNotes+swiftNotes" as a setting: the current evidence with these notes left out; "all new, no ..." the same for the new.
 // usage: bun research/eval/swap_evidence.ts <copy name> [<musdb songs>] [<solver constant, or soften>=<value>,... ...]
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -27,9 +28,16 @@ const variants: Record<string, ReadonlyArray<keyof SongEvidence>> = { current: [
 for (const [k, v] of Object.entries(PARTS)) variants[`all new but ${k}`] = all.filter((p) => !v.includes(p));
 // With settings (nucleusWeight=4,phoneFloor=0.15 ...) only these run: the current evidence, and all the new evidence under each setting.
 const constants: Record<string, Record<string, number>> = {};
+const dropped: Record<string, string[]> = {};
 if (settings.length > 0) {
   for (const k of Object.keys(variants)) if (k !== 'current' && k !== 'all new') delete variants[k];
   for (const s of settings) {
+    const no = /^(all new, )?no (.+)$/.exec(s);
+    if (no) {
+      variants[s] = no[1] ? all : [];
+      dropped[s] = no[2]!.split('+');
+      continue;
+    }
     if (PARTS[s] || s.startsWith('all new but ')) {
       variants[s] = PARTS[s] ?? all.filter((p) => !PARTS[s.slice('all new but '.length)]!.includes(p));
       continue;
@@ -118,7 +126,7 @@ for (const job of jobs) {
   const row: string[] = [];
   for (const [k, parts] of Object.entries(variants)) {
     const { soften, ...solver } = constants[k] ?? {};
-    const evidence: SongEvidence = { ...a, ...Object.fromEntries(parts.map((p) => [p, b[p]])) };
+    const evidence: SongEvidence = { ...a, ...Object.fromEntries(parts.map((p) => [p, b[p]])), ...Object.fromEntries((dropped[k] ?? []).map((p) => [p, []])) };
     if (soften !== undefined) evidence.posteriors = softened(evidence.posteriors, soften);
     const { lines } = solveGuided({ evidence, anchors: emptyAnchors(), sliced: {}, guide: boundaryGuide(evidence.boundary), design: { ...solver, ...(job.beats ? {} : { beatSnapSec: 0, beatVote: 0, eighthVote: 0, phaseWeight: 0 }) }, align: solver });
     const signed = truth.map(([l, w, t]) => 1000 * (lines[l]!.words[w]!.syl![0]![0] - t));
