@@ -121,6 +121,34 @@ describe('tap tempo', () => {
   });
 });
 
+describe('bars of taps with a gap', () => {
+  test('a steady song is counted through the gap, without bars made up inside it', () => {
+    const beats = [...Array(16).keys(), ...Array.from({ length: 16 }, (_, k) => 200 + k)];
+    const bars = tappedBars(tapGrid(beats.map((k) => 1 + k * 0.5))!, 1);
+    expect(bars.map((b) => b.beat)).toEqual([0, 4, 8, 12, 200, 204, 208, 212]);
+    for (const b of bars) expect(b.at).toBeCloseTo(1 + b.beat * 0.5, 6);
+  });
+
+  test('a drifting song keeps only the taps whose beats can be counted from the downbeat', () => {
+    const times = [1];
+    for (let i = 0; i < 300; i++) times.push(times[i]! + 60 / (112 + 9 * Math.sin(i / 14)));
+    const taps = [...times.slice(0, 48), ...times.slice(220, 260)];
+    const grid = tapGrid(taps)!;
+    expect(drifts(grid)).toBe(true);
+    const bars = tappedBars(grid, 1);
+    expect(bars.length).toBe(12);
+    expect(bars.at(-1)!.at).toBeLessThan(times[48]!);
+  });
+});
+
+test('the beats before the first pinned bar are counted at the tempo of every change before it', () => {
+  const bars = [0, 4].map((beat) => ({ beat, at: 20 + beat, snapped: true }));
+  expect(pinsOfBars(bars, 60)[0]!.beat).toBe(20);
+  // 10 s at 60 BPM, then 10 s at 120.
+  expect(pinsOfBars(bars, 60, [{ at: 10, bpm: 120 }])[0]!.beat).toBe(30);
+  expect(pinsOfBars(bars, 60, [{ at: 30, bpm: 120 }])[0]!.beat).toBe(20);
+});
+
 test('a dragged bar line sets the tempo of its stretch', () => {
   // Bar 11 of a 120 BPM guess is at 21 s; in the music it is at 20.2 s.
   expect(tempoOfDraggedBeat(1, 120, [], 21, 20.2)!.bpm).toBeCloseTo(125, 9);

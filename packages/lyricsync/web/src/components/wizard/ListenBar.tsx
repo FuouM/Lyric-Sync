@@ -279,6 +279,12 @@ function Player(props: ListenBarProps & { source: ListenSource; track: ListenTra
     const t = Math.max(0, Math.min(songEnd(), press.view + (e.offsetX / width()) * VIEW_SEC));
     setMarking({ from: Math.max(0, Math.min(press.at, t)), to: Math.max(press.at, t), view: press.view });
   };
+  /** Also alone, when the browser takes the pointer away: an unfinished drag changes nothing. */
+  const endDrag = () => {
+    press = null;
+    setMarking(null);
+    setDragMark(null);
+  };
   const onUp = () => {
     const m = marking();
     const moved = dragMark();
@@ -288,9 +294,7 @@ function Player(props: ListenBarProps & { source: ListenSource; track: ListenTra
       patch({ loop: { from: m.from, to: m.to } });
       seek(m.from);
     }
-    press = null;
-    setMarking(null);
-    setDragMark(null);
+    endDrag();
   };
   let scrubbing = false;
   const scrub = (e: PointerEvent) => scrubbing && seek((e.offsetX / width()) * songEnd());
@@ -371,7 +375,7 @@ function Player(props: ListenBarProps & { source: ListenSource; track: ListenTra
           onPointerDown={onDown}
           onPointerMove={onMove}
           onPointerUp={onUp}
-          onPointerCancel={onUp}
+          onPointerCancel={endDrag}
           onWheel={(e) => {
             e.preventDefault();
             seek(time() + ((e.deltaY || e.deltaX) / width()) * VIEW_SEC);

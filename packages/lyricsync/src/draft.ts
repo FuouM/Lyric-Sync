@@ -123,6 +123,21 @@ export async function draftLyrics(samples: Float32Array, options: { device?: Inf
   // One token at a time: too small for the trip to a GPU.
   const context = await open('context.onnx', 'cpu');
   const tokens = await open('tokens.onnx', 'cpu');
+  try {
+    const words = wordsOfTokens(await hear(samples, vocabulary, { encoder, context, tokens }, onProgress));
+    return { text: draftText(words), words };
+  } finally {
+    await Promise.all([encoder.release(), context.release(), tokens.release()]);
+  }
+}
+
+/** The tokens heard in the song, with their times. */
+async function hear(
+  samples: Float32Array,
+  vocabulary: readonly string[],
+  { encoder, context, tokens }: Record<'encoder' | 'context' | 'tokens', ort.InferenceSession>,
+  onProgress?: (done: number, total: number) => void
+): Promise<Array<{ text: string; time: number }>> {
   const expect = async (history: [number, number]): Promise<ort.Tensor> =>
     (await context.run({ history: new ort.Tensor('int64', BigInt64Array.from(history, BigInt), [2]) })).context!;
 
@@ -147,7 +162,7 @@ export async function draftLyrics(samples: Float32Array, options: { device?: Inf
       if (i > 0) inFrame = 0;
       t += i;
       const id = Number(found[i]!);
-      heard.push({ text: vocabulary[id] as string, time: from / SAMPLE_RATE + t / WORDS_FPS });
+      heard.push({ text: vocabulary[id]!, time: from / SAMPLE_RATE + t / WORDS_FPS });
       history = [history[1], id];
       next = await expect(history);
       if (++inFrame === MAX_TOKENS_PER_FRAME) {
@@ -157,7 +172,5 @@ export async function draftLyrics(samples: Float32Array, options: { device?: Inf
     }
     onProgress?.(k + 1, pieces.length);
   }
-  await Promise.all([encoder.release(), context.release(), tokens.release()]);
-  const words = wordsOfTokens(heard);
-  return { text: draftText(words), words };
+  return heard;
 }

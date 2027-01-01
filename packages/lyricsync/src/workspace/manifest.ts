@@ -120,30 +120,29 @@ function contentStamp(file: string): string {
   return stamp;
 }
 
-let boundaryStamp: string | undefined;
-/**
- * Fingerprint of the bundled boundary model, whose output is part of the evidence: the content of queries.onnx and config.json (exported
- * together with the head from one checkpoint) and the size of the head. A new model makes prepared evidence stale.
- */
-function boundaryModelStamp(): string {
-  boundaryStamp ??= crypto
-    .createHash('sha256')
-    .update(fs.readFileSync(modelFile('boundary', 'queries.onnx')))
-    .update(fs.readFileSync(modelFile('boundary', 'config.json')))
-    .update(String(fs.statSync(modelFile('boundary', 'head.onnx')).size))
-    .digest('hex');
-  return boundaryStamp;
+/** The bundled models whose output is evidence and that this project replaces: the encoder, the two aligners and the boundary model on it. */
+const EVIDENCE_MODELS = [
+  ['hubert-base', 'encoder.onnx'],
+  ['hubert-base', 'heads.onnx'],
+  ['hubert-combined', 'heads.onnx'],
+  ['boundary', 'head.onnx'],
+  ['boundary', 'queries.onnx'],
+] as const;
+
+/** Fingerprint of EVIDENCE_MODELS by content: a new model makes prepared evidence stale. */
+function modelStamp(): string {
+  return EVIDENCE_MODELS.map((file) => contentStamp(modelFile(...file)).slice(0, 16)).join(' ');
 }
 
 function audioInputs(dir: string, manifest: WorkspaceManifest): object {
   const vocal = resolveInWorkspace(dir, manifest.vocal);
   const beatPath = resolveInWorkspace(dir, manifest.beats.path);
   for (const f of [vocal, beatPath]) if (!fs.existsSync(f)) throw new Error(`Workspace input file not found: ${f}`);
-  return { format: EVIDENCE_FORMAT, boundaryModel: boundaryModelStamp(), vocal: contentStamp(vocal), beats: { ...manifest.beats, path: undefined, stamp: contentStamp(beatPath) } };
+  return { format: EVIDENCE_FORMAT, models: modelStamp(), vocal: contentStamp(vocal), beats: { ...manifest.beats, path: undefined, stamp: contentStamp(beatPath) } };
 }
 
 /**
- * Hash of everything the evidence depends on: lyrics, vocal stem, beat source, the evidence format and the bundled boundary model.
+ * Hash of everything the evidence depends on: lyrics, vocal stem, beat source, the evidence format and the bundled models.
  * Input files are fingerprinted by content, so a song folder that is copied, zipped or checked out elsewhere stays prepared.
  */
 export function computeEvidenceKey(dir: string, manifest: WorkspaceManifest, definition: LyricsDefinition): string {
@@ -151,7 +150,7 @@ export function computeEvidenceKey(dir: string, manifest: WorkspaceManifest, def
 }
 
 /**
- * Hash of the inputs of the audio-derived evidence alone: vocal stem, beat source, evidence format and boundary model.
+ * Hash of the inputs of the audio-derived evidence alone: vocal stem, beat source, evidence format and models.
  * Independent of lyrics text or syllable definitions.
  */
 export function computeAudioKey(dir: string, manifest: WorkspaceManifest): string {

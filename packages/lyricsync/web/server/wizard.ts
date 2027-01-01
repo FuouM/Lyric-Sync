@@ -352,7 +352,8 @@ export function calibrationFromSolve(def: LyricsDefinition, solved: ConsensusLin
 
 /**
  * One section per `[Section]` header, tiling the song. A section with lines starts at its first line (the first section at 0).
- * Sections without lines (instrumental: intro, interlude, outro) share the gap between the lines around them evenly.
+ * Sections without lines (instrumental: intro, interlude, outro) lie in the gap between the lines around them: one with a rough time on its
+ * header that is inside the gap starts there, the others share what is left between those times evenly.
  * `lines` are the song's lyric lines in order; lines before the first header belong to no section.
  */
 export function sectionsFromOutline(outline: SectionOutline[], lines: Array<{ start: number; end: number }>, songEnd: number) {
@@ -373,11 +374,15 @@ export function sectionsFromOutline(outline: SectionOutline[], lines: Array<{ st
     const prev = entries[k - 1];
     const gapStart = prev ? lines[prev.first + prev.count - 1]!.end : 0;
     const gapEnd = j < entries.length ? lines[entries[j]!.first]!.start : songEnd;
-    for (let m = k; m < j; m++) {
-      const even = gapStart + ((gapEnd - gapStart) * (m - k)) / (j - k);
-      // A rough time typed on the header beats an even share, as long as it lies in the gap.
-      const at = m === 0 ? undefined : entries[m]!.at;
-      starts[m] = at !== undefined && at < gapEnd && at >= (m > k ? starts[m - 1]! : gapStart) ? at : Math.max(even, m > k ? starts[m - 1]! : even);
+    starts[k] = gapStart;
+    let from = k;
+    for (let m = k; m <= j; m++) {
+      // The song's first section starts at 0 whatever its header says.
+      const at = m === j ? gapEnd : m === 0 ? undefined : entries[m]!.at;
+      if (at === undefined || at < starts[from]! || (m < j && at >= gapEnd)) continue;
+      for (let i = from + 1; i < m; i++) starts[i] = starts[from]! + ((at - starts[from]!) * (i - from)) / (m - from);
+      if (m < j) starts[m] = at;
+      from = m;
     }
     k = j;
   }
