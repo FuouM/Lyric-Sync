@@ -120,8 +120,9 @@ function contentStamp(file: string): string {
   return stamp;
 }
 
-/** The bundled models whose output is evidence and that this project replaces: the encoder, the two aligners and the boundary model on it. */
+/** The bundled models whose output is evidence and that this project replaces: RMVPE, and the encoder with the aligners and boundary model on it. */
 const EVIDENCE_MODELS = [
+  ['rmvpe', 'rmvpe.encoder.onnx'],
   ['hubert-base', 'encoder.onnx'],
   ['hubert-base', 'heads.onnx'],
   ['hubert-combined', 'heads.onnx'],

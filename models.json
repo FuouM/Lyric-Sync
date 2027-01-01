@@ -46,9 +46,9 @@
     },
     {
       "path": "packages/lyricsync/models/rmvpe/rmvpe.encoder.onnx",
-      "asset": "lyricsync.rmvpe.rmvpe.encoder.onnx",
-      "sha256": "64be0637238b71acb4cbc4c2029159480348a8bd38efba5b128dfef98f760000",
-      "size": 178697800
+      "asset": "lyricsync.rmvpe.encoder.int8.onnx",
+      "sha256": "47bbf168026e7f39fb49feb687ea6a30e3cbcef394f86a92a121df2c01d6ea9e",
+      "size": 89654277
     },
     {
       "path": "packages/lyricsync/models/rmvpe/rmvpe.recurrent.onnx",
