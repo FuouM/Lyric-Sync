@@ -3,7 +3,7 @@
 // usage: bun research/eval/astraf0_onnx.ts <training manifest> <out dir> <Kobushi checkout> <astraf0.onnx>
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import * as ort from '../../packages/lyricsync/node_modules/onnxruntime-node';
+import * as ort from '../../packages/lyricsync/node_modules/onnxruntime-node/dist/index.js';
 import { loadAudioFile } from '../../packages/lyricsync/src/audio/audio.ts';
 import { readTrainingManifest } from '../../packages/lyricsync/src/train/songs.ts';
 
