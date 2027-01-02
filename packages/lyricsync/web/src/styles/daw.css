@@ -1714,6 +1714,41 @@
     border-bottom: 1px solid var(--sys-border-medium);
   }
 
+  .daw-finding-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
+    color: var(--sys-control-text);
+  }
+
+  .daw-finding-text {
+    margin: 0;
+    max-height: 132px;
+    overflow: auto;
+    padding: 4px 6px;
+    border: 1px solid var(--sys-border-medium);
+    border-radius: 2px;
+    background: var(--sys-window-bg);
+    color: var(--sys-control-text);
+    font: 12px/1.45 var(--sw-font-mono);
+    white-space: pre-wrap;
+  }
+
+  .daw-finding-actions {
+    display: flex;
+    gap: 4px;
+  }
+
+  .daw-finding-link {
+    cursor: pointer;
+  }
+
+  .daw-finding-before {
+    color: var(--sys-text-secondary);
+    text-decoration: line-through;
+    overflow-wrap: anywhere;
+  }
   .daw-dict-word {
     display: flex;
     align-items: center;

@@ -4,6 +4,7 @@
 // server. When the build is done the song opens in the editor.
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { isRecord } from "../../../src/guards";
+import type { HeardSong } from "../../../src/lyrics/compare.ts";
 import { bufferPeaks } from "../lib/audio-player";
 import type { Hit } from "../lib/hits";
 import type { HitsRequest } from "../lib/hits.worker";
@@ -12,7 +13,7 @@ import { drifts, pinsOfBars, tapGrid, tappedBars } from "../lib/tap-tempo";
 import { errorMessage } from "../lib/song-files";
 import { sectionMarks, withSectionMark } from "../lib/section-marks";
 import { LISTEN_START, ListenBar, type ListenState } from "./wizard/ListenBar";
-import { LyricsStep, pronunciationKey, type LyricsCheck, type Pronunciations } from "./wizard/LyricsStep";
+import { LyricsStep, pronunciationKey, type HeardVocal, type LyricsCheck, type Pronunciations } from "./wizard/LyricsStep";
 import { TEMPO_PEAKS_PER_SEC, TempoStep } from "./wizard/TempoStep";
 import { parseTempoRows, type TempoRow } from "../lib/tempo-grid";
 
@@ -47,6 +48,10 @@ function isLyricsCheck(v: unknown): v is LyricsCheck {
   );
 }
 
+function isHeardSong(v: unknown): v is HeardSong {
+  return isRecord(v) && (v.language === "en" || v.language === "ja") && Array.isArray(v.units) && typeof v.voiced === "string";
+}
+
 async function postJson(url: string, body: unknown): Promise<unknown> {
   const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const data: unknown = await res.json();
@@ -66,6 +71,9 @@ export function NewSongWizard(props: NewSongWizardProps) {
   const [vocalUrl, setVocalUrl] = createSignal<string | null>(null);
   const [vocalPeaks, setVocalPeaks] = createSignal<Float32Array | undefined>();
   const [listen, setListen] = createSignal<ListenState>(LISTEN_START);
+  const [playFrom, setPlayFrom] = createSignal<{ at: number } | null>(null);
+  /** What was heard in the stem `vocal`. */
+  const [heardVocal, setHeardVocal] = createSignal<(HeardVocal & { vocal: File }) | null>(null);
   const [lyrics, setLyrics] = createSignal("");
   const sections = createMemo(() => sectionMarks(lyrics()));
   const [cursorLine, setCursorLine] = createSignal<number | null>(null);
@@ -276,14 +284,23 @@ export function NewSongWizard(props: NewSongWizardProps) {
     }
   };
 
-  const draftLyrics = async (stem: File): Promise<string> => {
+  /** What was heard, when it was in this stem and language. */
+  const heardNow = () => {
+    const h = heardVocal();
+    return h && h.vocal === vocal() && h.heard.language === language() ? h : null;
+  };
+  const hearVocal = async (stem: File): Promise<HeardVocal> => {
+    const known = heardNow();
+    if (known) return known;
     const form = new FormData();
     form.set("vocal", stem);
     form.set("language", language());
     const res = await fetch("/api/wizard/draft", { method: "POST", body: form });
     const data: unknown = await res.json();
-    if (!res.ok || !isRecord(data) || typeof data.text !== "string") throw new Error(isRecord(data) && typeof data.message === "string" ? data.message : `HTTP ${res.status}`);
-    return data.text;
+    if (!res.ok || !isRecord(data) || typeof data.text !== "string" || !isHeardSong(data.heard)) throw new Error(isRecord(data) && typeof data.message === "string" ? data.message : `HTTP ${res.status}`);
+    const result = { text: data.text, heard: data.heard };
+    setHeardVocal({ ...result, vocal: stem });
+    return result;
   };
 
   const valid = (s: number): string | null => {
@@ -325,6 +342,8 @@ export function NewSongWizard(props: NewSongWizardProps) {
     form.set("pronunciations", JSON.stringify(pronunciations()));
     form.set("mix", mix()!);
     form.set("vocal", vocal()!);
+    const heard = heardNow();
+    if (heard) form.set("heard", JSON.stringify(heard.heard));
     const res = await fetch("/api/wizard/create", { method: "POST", body: form });
     const data: unknown = await res.json();
     if (!res.ok) {
@@ -463,6 +482,7 @@ export function NewSongWizard(props: NewSongWizardProps) {
                 sections={sections()}
                 cursorLine={cursorLine()}
                 onMarkSection={(lineNo, at) => setLyrics(withSectionMark(lyrics(), lineNo, at))}
+                playFrom={playFrom()}
                 onChooseAudio={() => setStep(1)}
               />
               <LyricsStep
@@ -474,7 +494,8 @@ export function NewSongWizard(props: NewSongWizardProps) {
                 checking={checking()}
                 pronunciations={pronunciations()}
                 onAddPronunciation={addPronunciation}
-                onDraft={vocal() ? () => draftLyrics(vocal()!) : null}
+                onHear={vocal() ? () => hearVocal(vocal()!) : null}
+                onPlay={(at) => setPlayFrom({ at })}
                 onRemovePronunciation={(key) => {
                   const next = { ...pronunciations() };
                   delete next[key];

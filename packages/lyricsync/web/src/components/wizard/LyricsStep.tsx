@@ -26,9 +26,12 @@ import {
 } from "@codemirror/autocomplete";
 import { isRecord } from "../../../../src/guards.ts";
 import { stripPunctuation } from "../../../../src/lyrics/clean.ts";
+import { cleanPastedLyrics, type CleanupChange } from "../../../../src/lyrics/cleanup.ts";
+import type { Comparison, HeardSong, MissingSinging } from "../../../../src/lyrics/compare.ts";
 import { applyPattern, findRepeatSuggestions, type RepeatSuggestion, type RepeatTarget } from "../../../../src/lyrics/repeats.ts";
 import { formatSectionTime, scanLyricLines, scanLyricsText } from "../../../../src/lyrics/scan.ts";
 import { hasJapaneseScript, type KanaLineChange } from "../../../../src/lyrics/kana.ts";
+import { CleanupPanel, ComparePanel } from "./LyricsFindings";
 
 export interface LyricsIssue {
   line: number;
@@ -62,8 +65,16 @@ export interface LyricsStepProps {
   /** Resolves `input` ("sounds like" words or phones) and stores it for `word`; returns an error message or null. */
   onAddPronunciation: (word: string, input: string) => Promise<string | null>;
   onRemovePronunciation: (key: string) => void;
-  /** Hears the words of the vocal stem and returns them as lyrics text. Null while no vocal stem is chosen; left out, there is no button. */
-  onDraft?: (() => Promise<string>) | null;
+  /** Hears the words of the vocal stem (once: later calls answer at once). Null while no vocal stem is chosen; left out, there is no button. */
+  onHear?: (() => Promise<HeardVocal>) | null;
+  /** Plays the song from `at` seconds. */
+  onPlay?: (at: number) => void;
+}
+
+/** What was heard in the vocal stem: as a first draft of the lyrics, and for comparing with lyrics. */
+export interface HeardVocal {
+  text: string;
+  heard: HeardSong;
 }
 /** Same key the server uses (pronunciationKey): lowercase, surrounding punctuation trimmed. */
 export const pronunciationKey = (word: string) => stripPunctuation(word.toLowerCase());
@@ -84,6 +95,12 @@ interface LyricsMeta {
   autoSplit: Array<{ line: number; word: string; syllables: string[] }>;
   /** The word whose chip in the side panel is hovered. */
   hoveredRepeat: string | null;
+}
+
+const COMPARE_DELAY_MS = 500;
+
+function isComparison(v: unknown): v is Comparison {
+  return isRecord(v) && typeof v.lines === "number" && typeof v.placed === "number" && typeof v.unclear === "boolean" && Array.isArray(v.missing) && Array.isArray(v.unsung);
 }
 
 const setLyricsMeta = StateEffect.define<LyricsMeta>();
@@ -473,9 +490,19 @@ export function LyricsStep(props: LyricsStepProps) {
   const repeats = createMemo(() => findRepeatSuggestions(props.text, props.language ?? "en", props.check?.autoSplit ?? []));
   const [drafts, setDrafts] = createSignal<Record<string, string>>({});
   const [errors, setErrors] = createSignal<Record<string, string>>({});
-  /** "Draft from vocal": running, and how the last run ended. */
+  /** "Draft from vocal" and "Compare with vocal": listening, and how the last draft ended. */
   const [hearing, setHearing] = createSignal(false);
-  const [heard, setHeard] = createSignal<{ error: string | null } | null>(null);
+  const [drafted, setDrafted] = createSignal<{ error: string | null } | null>(null);
+  /** The last comparison with the vocal, of the lyrics `text`. It is made again after every change. */
+  const [compared, setCompared] = createSignal<{ text: string; result: Comparison } | { error: string } | null>(null);
+  const comparison = () => {
+    const c = compared();
+    return c && "result" in c ? c : null;
+  };
+  /** The changes "Clean Up" would make now, and those it made last. */
+  const cleanup = createMemo(() => cleanPastedLyrics(props.text, props.language ?? "en"));
+  const [cleaned, setCleaned] = createSignal<CleanupChange[] | null>(null);
+  const hasText = createMemo(() => props.text.trim() !== "");
   /** "Convert from Japanese text": running, and what the last run changed (or why it failed). */
   const [converting, setConverting] = createSignal(false);
   const [conversion, setConversion] = createSignal<{ changed: KanaLineChange[]; error?: string } | null>(null);
@@ -718,24 +745,82 @@ export function LyricsStep(props: LyricsStepProps) {
 
   /** Fills the empty editor with the words heard in the vocal stem, as one undoable edit. */
   const draftFromVocal = async () => {
-    if (!view || hearing() || !props.onDraft) return;
+    if (!view || hearing() || !props.onHear) return;
     setHearing(true);
-    setHeard(null);
+    setDrafted(null);
     try {
-      const text = await props.onDraft();
+      const { text } = await props.onHear();
       if (!view) return;
       if (view.state.doc.toString().trim() !== "") {
-        setHeard({ error: "You typed lyrics while the vocal was being heard, so the draft was left out. Clear them and try again." });
+        setDrafted({ error: "You added lyrics while the vocal was being heard, so the draft was left out. Press Compare with vocal to check them against it." });
         return;
       }
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: 0 }, userEvent: "input.draft" });
       view.focus();
-      setHeard({ error: null });
+      setDrafted({ error: null });
     } catch (e: unknown) {
-      setHeard({ error: e instanceof Error ? e.message : String(e) });
+      setDrafted({ error: e instanceof Error ? e.message : String(e) });
     } finally {
       setHearing(false);
     }
+  };
+
+  /** Compares the lyrics with the words heard in the vocal stem. They are not changed: the side panel lists what was found. */
+  const compareWithVocal = async () => {
+    if (!props.onHear) return;
+    // Again after a change, the words are known already and the answer comes at once.
+    const first = comparison() === null;
+    if (first) setHearing(true);
+    try {
+      const { heard } = await props.onHear();
+      const text = props.text;
+      const res = await fetch("/api/wizard/compare", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, pronunciations: props.pronunciations, heard }),
+      });
+      const body: unknown = await res.json();
+      if (!res.ok || !isComparison(body)) throw new Error(isRecord(body) && typeof body.message === "string" ? body.message : `HTTP ${res.status}`);
+      setDrafted(null);
+      setCompared({ text, result: body });
+    } catch (e: unknown) {
+      setCompared({ error: e instanceof Error ? e.message : String(e) });
+    } finally {
+      if (first) setHearing(false);
+    }
+  };
+  // Once compared, the findings follow the text. Kanji and kana are compared after their conversion.
+  createEffect(() => {
+    const c = comparison();
+    if (!c || hearing() || c.text === props.text) return;
+    if (!hasText() || !props.onHear) return void setCompared(null);
+    if (hasJapaneseScript(props.text)) return;
+    const timer = setTimeout(() => void compareWithVocal(), COMPARE_DELAY_MS);
+    onCleanup(() => clearTimeout(timer));
+  });
+
+  const insertMissing = (m: MissingSinging) => {
+    if (!view) return;
+    const lead = m.insert.text.length - m.insert.text.trimStart().length;
+    view.focus();
+    view.dispatch({ changes: { from: m.insert.at, insert: m.insert.text }, selection: { anchor: m.insert.at + lead }, scrollIntoView: true, userEvent: "input.insert" });
+  };
+
+  /** Turns lyric lines [from, to) into comments. */
+  const commentOut = (from: number, to: number) => {
+    if (!view) return;
+    const lines = scanLyricLines(view.state.doc.toString()).slice(from, to);
+    view.focus();
+    view.dispatch({ changes: lines.map((l) => ({ from: l.from, insert: "# " })), userEvent: "input.comment" });
+  };
+
+  /** Rewrites what does not belong in the text of copied lyrics, as one undoable edit; the side panel lists the changes. */
+  const cleanUp = () => {
+    const { text, changes } = cleanup();
+    if (!view || changes.length === 0) return;
+    setCleaned(changes);
+    view.focus();
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: 0 }, scrollIntoView: true, userEvent: "input.cleanup" });
   };
 
   /**
@@ -920,22 +1005,36 @@ export function LyricsStep(props: LyricsStepProps) {
             </span>
           </div>
           <div class="daw-cm-toolbar-right">
-            <Show when={props.onDraft !== undefined}>
+            <Show when={props.onHear !== undefined}>
               <button
                 class="win-button ds-btn-xs"
                 title={
-                  !props.onDraft
+                  !props.onHear
                     ? "Choose the vocal stem first (step 2)"
-                    : props.text.trim() !== ""
-                      ? "Only while there are no lyrics yet: clear them to draft again"
-                      : `Write down the words heard in the vocal stem${(props.language ?? "en") === "ja" ? ", in romaji" : ""}, for you to correct (Ctrl+Z undoes it)`
+                    : !hasText()
+                      ? `Write down the words heard in the vocal stem${(props.language ?? "en") === "ja" ? ", in romaji" : ""}, for you to correct (Ctrl+Z undoes it)`
+                      : hasJapaneseScript(props.text)
+                        ? "Convert the Japanese text to romaji first"
+                        : "Listen to the vocal stem and find where each line is sung, singing that the lyrics lack, and lines that are not sung. Your text is not changed."
                 }
-                disabled={hearing() || !props.onDraft || props.text.trim() !== ""}
-                onClick={() => void draftFromVocal()}
+                disabled={hearing() || !props.onHear || (hasText() && hasJapaneseScript(props.text))}
+                onClick={() => void (hasText() ? compareWithVocal() : draftFromVocal())}
               >
-                <i class={`bi bi-${hearing() ? "hourglass-split" : "ear"}`} /> {hearing() ? "Listening…" : "Draft from vocal"}
+                <i class={`bi bi-${hearing() ? "hourglass-split" : "ear"}`} /> {hearing() ? "Listening…" : hasText() ? "Compare with vocal" : "Draft from vocal"}
               </button>
             </Show>
+            <button
+              class="win-button ds-btn-xs"
+              title={
+                cleanup().changes.length === 0
+                  ? "For lyrics copied from a website or an .lrc file: nothing to clean up in this text"
+                  : "Turn headings into [Section] headers, write out repeats such as (x2), and remove timestamps and website text (Ctrl+Z undoes it)"
+              }
+              disabled={cleanup().changes.length === 0}
+              onClick={cleanUp}
+            >
+              <i class="bi bi-stars" /> Clean Up{cleanup().changes.length > 0 ? ` (${cleanup().changes.length})` : ""}
+            </button>
             <Show when={(props.language ?? "en") === "ja"}>
               <button
                 class="win-button ds-btn-xs"
@@ -991,7 +1090,37 @@ export function LyricsStep(props: LyricsStepProps) {
           <div class="daw-wizard-error">{props.check?.error ?? ""}</div>
         </Show>
 
-        <Show when={heard()}>
+        <Show when={comparison()}>
+          {(c) => (
+            <ComparePanel
+              result={c().result}
+              stale={c().text !== props.text}
+              lineNos={scanLyricLines(c().text).map((l) => l.lineNo)}
+              onPlay={props.onPlay}
+              onInsert={insertMissing}
+              onCommentOut={commentOut}
+              onGoTo={jumpToLine}
+            />
+          )}
+        </Show>
+        <Show when={compared()}>
+          {(c) => {
+            const error = () => {
+              const v = c();
+              return "error" in v ? v.error : null;
+            };
+            return (
+              <Show when={error()}>
+                <header class="daw-section-title">Compare with vocal</header>
+                <div class="daw-wizard-error">{error()}</div>
+              </Show>
+            );
+          }}
+        </Show>
+
+        <Show when={cleaned()}>{(c) => <CleanupPanel changes={c()} onGoTo={jumpToLine} />}</Show>
+
+        <Show when={drafted()}>
           {(h) => (
             <>
               <header class="daw-section-title">Drafted from the vocal</header>

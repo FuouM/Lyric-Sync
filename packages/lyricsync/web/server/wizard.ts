@@ -11,9 +11,11 @@
 //   generated/features.json            audio feature envelopes (beatsync features), the input of the pve video editor
 //   lyricsync/                         workspace: init + prepare (evidence), free solve -> out/lyrics.json
 //   generated/lyrics.json              copy of the solver's out/lyrics.json (system generated)
+//   generated/heard.json               the words heard in the vocal stem, when the wizard listened to it: they say roughly where each line starts
 //   user_input/lyrics.calibrated.json  start of the human calibration: the free solve, nothing pinned
 //
 // The build is a pipeline of stages; a stage whose result exists is skipped, so a failed build resumes where it stopped.
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { checkBeatPins, checkTempoChanges, computeFeatures, type BeatPin, type TempoChange } from "../../../beatsync/src/index.ts";
@@ -40,7 +42,8 @@ import {
 import type { BeatsDocument, ConsensusLine } from "../../src/index.ts";
 import { isRecord, isStringArray } from "../../src/guards.ts";
 import { parseWav, resample, toMono } from "../../src/audio/audio.ts";
-import { draftLyrics } from "../../src/draft.ts";
+import { draftLyrics, type LyricsDraft } from "../../src/draft.ts";
+import { addHeardStarts, parseHeardSong, type HeardSong } from "../../src/lyrics/compare.ts";
 import { dictionaryG2P, japaneseLyricsToRomaji, type KanaConversion } from "../../src/lyrics/index.ts";
 import { findSongDir, readPromptManifest, readSongPrompt, SONG_ID_RE, songDir, songFolderPaths, songInputs, withBeatMap, type GridMode, type SongsRoots } from "../../src/song-folder.ts";
 
@@ -107,13 +110,23 @@ export function checkLyrics(text: string, language: Language, pronunciations: Pr
 /** Validates hand-added pronunciations: keys as pronunciationKey makes them, phones from the dictionary's inventory. */
 export type JapaneseConversionResult = ({ ok: true } & KanaConversion) | { ok: false; error: string };
 
-/** "Draft from vocal": the words of a vocal stem (WAV) as lyrics text (Japanese in romaji), for the user to correct. */
-export async function draftFromVocal(vocal: File, language: Language): Promise<string> {
+/** Hears the words of a vocal stem (WAV): `text` is the "Draft from vocal" (Japanese in romaji), `heard` what "Compare with vocal" needs. */
+export async function hearVocal(vocal: File, language: Language): Promise<Pick<LyricsDraft, "text" | "heard">> {
   const { samples, channels, sampleRate } = parseWav(await vocal.arrayBuffer());
   const mono = toMono(samples, channels);
-  const { text } = await draftLyrics(sampleRate === 44100 ? mono : resample(mono, sampleRate, 44100), { language });
+  const { text, heard } = await draftLyrics(sampleRate === 44100 ? mono : resample(mono, sampleRate, 44100), { language });
   if (text === "") throw new Error("No words were heard in the vocal stem.");
-  return text;
+  return { text, heard };
+}
+
+const fileHash = (file: string) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+
+/** The words heard in the song's vocal stem (generated/heard.json), or null when there are none or the stem is another file now. */
+export function readHeardSong(songFolder: string, vocalPath: string): HeardSong | null {
+  const file = path.join(songFolder, "generated", "heard.json");
+  if (!fs.existsSync(file)) return null;
+  const raw: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+  return isRecord(raw) && raw.vocalSha256 === fileHash(vocalPath) ? parseHeardSong(raw) : null;
 }
 
 // "Convert from Japanese text": kanji/kana lines -> romaji the wizard can check (src/lyrics/kana.ts, Mecari's WebAssembly
@@ -156,6 +169,8 @@ export interface CreateInput {
   pronunciations: Pronunciations;
   mix: File;
   vocal: File;
+  /** The words heard in `vocal`, when the wizard listened to it. */
+  heard: HeardSong | null;
 }
 
 const yamlString = (s: string) => JSON.stringify(s);
@@ -215,6 +230,12 @@ export async function createSong(songsRoot: string, input: CreateInput): Promise
   ].join("\n");
   fs.writeFileSync(path.join(dir, "user_input", "prompt.yaml"), withBeatMap(prompt, input.bpm, input.tempoChanges, input.beatPins), "utf8");
   const parsed = parseLyricsText(input.lyrics, input.language, input.pronunciations);
+  if (input.heard) {
+    const vocalSha256 = fileHash(path.join(dir, "user_input", "stems", vocalName));
+    fs.mkdirSync(path.join(dir, "generated"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "generated", "heard.json"), `${JSON.stringify({ vocalSha256, ...input.heard })}\n`, "utf8");
+    addHeardStarts(parsed.definition, input.lyrics, input.pronunciations, input.heard);
+  }
   writeJson(path.join(dir, "user_input", "lyrics.sync.json"), { language: parsed.definition.language, lines: syncLines(parsed) });
   writeJson(path.join(dir, "project.json"), {
     v: 1,
