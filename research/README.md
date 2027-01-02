@@ -189,7 +189,7 @@ Both ends of every line pinned, starts inside the lines (`eval/pinned_lines.ts`)
 Notes on the first, 2-hour runs in the table above:
 
 - Neither differs clearly from the shipped encoder on the held-out songs. TinyASR gains on the tuning songs and not on the held-out ones, where PR_Happy_Daze goes from 93 to 514 ms.
-- Both end some lines of meltdown wrongly. Not explained yet.
+- Both end some lines of meltdown early: the next line starts inside the held last mora. The whole-song aligner repairs it (docs/guided.md).
 - The TinyASR file also gives the output that the English lyrics draft needs, whose own encoder is 67 MB. The app does not use that yet.
 - `stitch_encoder.py` held all the data in float32 (10 GB, which made the machine swap: 2.6 s a step). It now stays in float16: 6 GB and 0.3 s a step.
 
@@ -221,7 +221,7 @@ A frozen Whisper tiny encoder behind a small connector that is trained to give t
 | The words TinyASR hears as evidence in the whole-song aligner (`eval/heard_words.patch`, with its test `heard_screen.ts`; applies to 3fe17c5) | 78.8 -> 64.9 ms | 58.1 -> 56.8 ms (-5.9 to +2.9) |
 | States for the ends of lines | | 58.1 -> 59.7 ms |
 | A cost for voiced gaps | no effect | |
-| `globalPrior: 1` for Japanese (`eval/japanese_screen.ts`) | slightly worse | |
+| `globalPrior: 1` for Japanese (`eval/japanese_screen.ts`) | slightly worse with the HuBERT encoder; shipped with Whisper tiny for lines not pinned at both ends (docs/guided.md) | |
 | A shorter `restMinSec` for Japanese | line ends 10.9 -> 14.7 ms | |
 
 On the tuning songs, 31 of 553 lines make 44% of the error (`eval/misplaced_lines.ts`).
