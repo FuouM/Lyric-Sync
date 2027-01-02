@@ -14,7 +14,7 @@ import { BackupsDialog } from "./components/BackupsDialog";
 import { Logo } from "./components/Logo";
 import type { LineReview } from "../../src/types";
 import { isNumber, isRecord, isStringArray } from "../../src/guards";
-import { AudioPlayer, audibleTracks, bufferPeaks, UNITY_MIX, wholeBuffer, type TrackClip, type TrackMix } from "./lib/audio-player";
+import { AudioPlayer, audibleTracks, bufferPeaks, PLAYBACK_SPEEDS, UNITY_MIX, wholeBuffer, type PlaybackSpeed, type TrackClip, type TrackMix } from "./lib/audio-player";
 import { SpectrogramCache } from "./lib/spectrogram-cache";
 import { storeLibraryHandle, getStoredLibraryHandle, clearStoredLibraryHandle } from "./lib/idb-storage";
 import {
@@ -149,6 +149,7 @@ export function App() {
   const [monitor, setMonitor] = persistedSignal<MonitorTrack>("lyricsync.editor.monitor", "vocal", {
     deserialize: (raw) => (raw === '"mix"' || raw === '"vocal"' ? JSON.parse(raw) : "vocal"),
   });
+  const [speed, setSpeed] = persistedSignal<PlaybackSpeed>("lyricsync.editor.speed", 1);
   const [hasVocal, setHasVocal] = createSignal(false);
   /** Gain, mute and solo by mixer track id: "mix", "vocal", `lane:<lane id>`. Not saved. */
   const [trackMix, setTrackMix] = createSignal<Record<string, TrackMix>>({});
@@ -979,6 +980,17 @@ export function App() {
     setStatus(`Listening to ${track}`);
   };
 
+  const changeSpeed = (s: PlaybackSpeed) => {
+    setSpeed(s);
+    player?.setPlaybackRate(s);
+    setStatus(`Playback speed ${s}×`);
+  };
+
+  const stepSpeed = (dir: -1 | 1) => {
+    const next = PLAYBACK_SPEEDS[PLAYBACK_SPEEDS.indexOf(speed()) + dir];
+    if (next !== undefined) changeSpeed(next);
+  };
+
   const setMixOf = (id: string, patch: Partial<TrackMix>) => {
     const m = trackMix();
     setTrackMix({ ...m, [id]: { ...(m[id] ?? UNITY_MIX), ...patch } });
@@ -1511,6 +1523,14 @@ export function App() {
       case " ": togglePlay(); break;
       case "Enter": playSyllable(); break;
       case "p": case "P": playLine(); break;
+      case "j": case "J":
+        if (!e.shiftKey) return;
+        stepSpeed(-1);
+        break;
+      case "l": case "L":
+        if (!e.shiftKey) return;
+        stepSpeed(1);
+        break;
       case ",": stepSyllable(-1); break;
       case ".": stepSyllable(1); break;
       case "[": setEdge("start", currentTime()); break;
@@ -1554,6 +1574,7 @@ export function App() {
       setCurrentTime(st.currentTime);
     });
     player.setMix(trackMix());
+    player.setPlaybackRate(speed());
     // Reload the calibration files when another tool (CLI, agent) rewrites them.
     const poll = window.setInterval(async () => {
       const s = song();
@@ -1729,6 +1750,10 @@ export function App() {
           { label: "Listen: Vocal", action: () => switchMonitor("vocal"), checked: monitor() === "vocal", disabled: !hasVocal() },
           { label: "Listen: Mix", action: () => switchMonitor("mix"), checked: monitor() === "mix", disabled: !song() },
           { label: "Metronome Click", action: () => setMetronome(!metronome()), checked: metronome() },
+          "separator",
+          ...PLAYBACK_SPEEDS.map((s) => ({ label: `Speed ${s}×`, action: () => changeSpeed(s), checked: speed() === s })),
+          { label: "Slower", shortcut: "Shift+J", action: () => stepSpeed(-1), disabled: speed() === PLAYBACK_SPEEDS[0] },
+          { label: "Faster", shortcut: "Shift+L", action: () => stepSpeed(1), disabled: speed() === PLAYBACK_SPEEDS[PLAYBACK_SPEEDS.length - 1] },
         ],
       },
       {
@@ -1834,6 +1859,8 @@ export function App() {
         hasMix={!!song()}
         hasVocal={hasVocal()}
         onMonitor={switchMonitor}
+        speed={speed()}
+        onSpeed={changeSpeed}
         snap={snap()}
         onSnap={() => setSnap(!snap())}
         metronome={metronome()}

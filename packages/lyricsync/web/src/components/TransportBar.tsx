@@ -1,6 +1,7 @@
 // packages/lyricsync/web/src/components/TransportBar.tsx
-// DAW transport: playback controls, timecode + bar/beat counter, monitor source, snap/click/follow/razor, zoom, save and solve.
-import { Show } from "solid-js";
+// DAW transport: playback controls, timecode + bar/beat counter, monitor source, speed, snap/click/follow/razor, zoom, save and solve.
+import { For, Show } from "solid-js";
+import { PLAYBACK_SPEEDS, type PlaybackSpeed } from "../lib/audio-player";
 import { formatTimecode } from "../lib/doc-edit";
 import { LcdDigits } from "soulwindow/solid/pro";
 import type { MonitorTrack } from "./TimelineCanvas";
@@ -25,6 +26,8 @@ export interface TransportBarProps {
   hasMix: boolean;
   hasVocal: boolean;
   onMonitor: (t: MonitorTrack) => void;
+  speed: PlaybackSpeed;
+  onSpeed: (speed: PlaybackSpeed) => void;
   snap: boolean;
   onSnap: () => void;
   metronome: boolean;
@@ -51,6 +54,13 @@ export interface TransportBarProps {
   /** The selected singer is not the lead: Auto-time, Re-analyze and Edit Lyrics (they run the solver on the lead's workspace) are off. */
   notLead: boolean;
 }
+
+const SPEED_LABELS: Record<PlaybackSpeed, { text: string; title: string }> = {
+  0.25: { text: ".25×", title: "Quarter speed, 2 octaves down" },
+  0.5: { text: "0.5×", title: "Half speed, 1 octave down" },
+  1: { text: "1.0×", title: "Normal speed" },
+  2: { text: "2.0×", title: "Double speed, 1 octave up" },
+};
 
 /** Tooltip of the solver actions while another singer than the lead is selected. */
 export const LEAD_ONLY = "lead singer only for now";
@@ -109,6 +119,22 @@ export function TransportBar(props: TransportBarProps) {
         <button class="ds-segmented-btn win-button" classList={{ active: props.monitor === "mix" }} disabled={!props.hasMix} onClick={() => props.onMonitor("mix")}>
           <i class="bi bi-music-note-beamed" /> <span class="ds-btn-text">Mix</span>
         </button>
+      </div>
+
+      <div class="daw-transport-group" role="group" aria-label="Playback speed">
+        <For each={PLAYBACK_SPEEDS}>
+          {(s) => (
+            <button
+              class="daw-tbtn"
+              classList={{ "daw-on": props.speed === s }}
+              aria-pressed={props.speed === s}
+              title={`${SPEED_LABELS[s].title} (Shift+J slower, Shift+L faster)`}
+              onClick={() => props.onSpeed(s)}
+            >
+              {SPEED_LABELS[s].text}
+            </button>
+          )}
+        </For>
       </div>
 
       <div class="daw-transport-group">

@@ -17,6 +17,10 @@ export interface TrackMix {
 
 export const UNITY_MIX: TrackMix = { gain: 1, mute: false, solo: false };
 
+/** The playback speeds the editor offers, slowest first. Varispeed like tape: the pitch follows the speed. */
+export const PLAYBACK_SPEEDS = [0.25, 0.5, 1, 2] as const;
+export type PlaybackSpeed = (typeof PLAYBACK_SPEEDS)[number];
+
 /** One piece of a track's buffer on the song timeline. */
 export interface TrackClip {
   id: string;
@@ -39,8 +43,8 @@ export function audibleTracks(mixes: Record<string, TrackMix>, ids: readonly str
 }
 
 /**
- * A scheduled source, for tests: song time = `songAt + (contextTime - when0)`. The buffer of track `id` plays from `offset` for
- * `duration` seconds from context time `when`; clip `clip` starts at song time `start` and plays the buffer from `clipOffset`.
+ * A scheduled source, for tests: song time = `songAt + (contextTime - when0) * rate`. From context time `when`, `duration` seconds of
+ * the buffer of track `id` play from `offset` at `rate`; clip `clip` starts at song time `start` and plays the buffer from `clipOffset`.
  */
 export interface ScheduledSource {
   id: string;
@@ -52,6 +56,7 @@ export interface ScheduledSource {
   duration: number;
   when0: number;
   songAt: number;
+  rate: number;
   sampleRate: number;
 }
 
@@ -85,6 +90,8 @@ export class AudioPlayer {
   /** Song time at context time `when0` while playing; the paused position otherwise. */
   private songAt = 0;
   private when0 = 0;
+  /** Song seconds per context second. */
+  private rate = 1;
 
   constructor(onStateChange: (state: AudioPlayerState) => void) {
     this.onStateChange = onStateChange;
@@ -191,9 +198,17 @@ export class AudioPlayer {
     this.notify();
   }
 
+  /** Sets the speed (pitch follows it); playing tracks restart in step from the current position. */
+  setPlaybackRate(rate: number) {
+    if (rate === this.rate) return;
+    const at = this.getCurrentTime();
+    this.rate = rate;
+    if (this.playing) this.seek(at);
+  }
+
   getCurrentTime(): number {
     if (!this.playing) return this.songAt;
-    return Math.max(this.songAt, this.songAt + (this.ctx.currentTime - this.when0));
+    return Math.max(this.songAt, this.songAt + (this.ctx.currentTime - this.when0) * this.rate);
   }
 
   /** The longest of the mix and the vocal stem. */
@@ -221,12 +236,12 @@ export class AudioPlayer {
       let when = this.when0;
       let skip = into;
       if (into < 0) {
-        when = this.when0 - into;
+        when = this.when0 - into / this.rate;
         skip = 0;
       }
       // A move while playing: the part that should already sound starts now, from the matching sample.
       if (when < now) {
-        skip += now - when;
+        skip += (now - when) * this.rate;
         when = now;
       }
       const duration = Math.min(c.duration, t.buffer.duration - c.offset) - skip;
@@ -235,11 +250,12 @@ export class AudioPlayer {
       const offset = Math.max(0, c.offset + skip);
       const node = this.ctx.createBufferSource();
       node.buffer = t.buffer;
+      node.playbackRate.value = this.rate;
       node.connect(t.gain);
-      node.start(when, offset, duration);
+      node.start(when, offset, duration); // `duration` counts buffer seconds, whatever the rate
       t.sources.push({
         node,
-        scheduled: { id, clip: c.id, start: c.start, clipOffset: c.offset, when, offset, duration, when0: this.when0, songAt: this.songAt, sampleRate: this.ctx.sampleRate },
+        scheduled: { id, clip: c.id, start: c.start, clipOffset: c.offset, when, offset, duration, when0: this.when0, songAt: this.songAt, rate: this.rate, sampleRate: this.ctx.sampleRate },
       });
     }
   }

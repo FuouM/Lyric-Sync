@@ -184,6 +184,7 @@ const SHORTCUTS: Array<[string, string]> = [
   ["Space", "Play / pause"],
   ["Enter", "Play selected syllable"],
   ["P", "Play selected line"],
+  ["Shift+J / Shift+L", "Play slower / faster"],
   [", / .", "Previous / next syllable"],
   ["[ / ]", "Set start / end to playhead"],
   ["C", "Pin / unpin syllable"],
