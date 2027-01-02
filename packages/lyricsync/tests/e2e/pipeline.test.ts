@@ -12,8 +12,8 @@ import { wavBytes } from '../helpers/wav.ts';
 const SAMPLE_RATE = 22050;
 const DURATION = 16;
 
-function syntheticVocal(): Float32Array {
-  const out = new Float32Array(SAMPLE_RATE * DURATION);
+function syntheticVocal(duration = DURATION): Float32Array {
+  const out = new Float32Array(SAMPLE_RATE * duration);
   for (let i = 0; i < out.length; i++) {
     const t = i / SAMPLE_RATE;
     const note = 220 * 2 ** (Math.floor(t / 0.5) % 5 / 12);
@@ -85,6 +85,23 @@ describe('lyricsync workflow on the shipped models', () => {
     expect(fs.readFileSync(session.paths.anchors, 'utf8')).toBe(saved);
     const second = await session.solve({ anchors });
     expect(second.lyrics).toEqual(first.lyrics);
+  }, 600_000);
+
+  test('a pinned line longer than the 30 s that the speech encoder hears at a time is solved, its last words past 30 s included', async () => {
+    const long = { vocal: path.join(dir, 'long.wav'), lyrics: path.join(dir, 'long.txt'), beats: path.join(dir, 'long.json') };
+    fs.writeFileSync(long.vocal, wavBytes(syntheticVocal(38), SAMPLE_RATE));
+    fs.writeFileSync(long.beats, JSON.stringify({ beats: Array.from({ length: 76 }, (_, i) => i * 0.5) }));
+    fs.writeFileSync(long.lyrics, Array.from({ length: 36 }, () => 'la').join(' '));
+    const { session } = Session.init({ dir: path.join(dir, 'long-ws'), vocalPath: long.vocal, lyricsPath: long.lyrics, language: 'en', beats: { kind: 'file', path: long.beats } });
+    await session.prepare();
+    const anchors = emptyAnchors();
+    setLineBounds(anchors, session.definition, 0, 1.0, 36.0);
+    const { lyrics, review } = await session.solve({ anchors });
+    const line = lyrics.lines[0]!;
+    expect(review[0]!.mode).toBe('anchored');
+    expect([line.start, line.end]).toEqual([1.0, 36.0]);
+    expect(line.words.length).toBe(36);
+    expect(line.words.at(-1)!.start).toBeGreaterThan(31.0);
   }, 600_000);
 
   test('changing the vocal stem after prepare is an error, not a silent recompute', async () => {

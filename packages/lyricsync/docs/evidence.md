@@ -9,7 +9,7 @@ The two devices give the same evidence up to float rounding (f0 within 0.0001 Hz
 | Evidence | Model / method | Used for |
 |---|---|---|
 | beats | the `beatsync` package (Beat This!, ~79 MB) on the full mix, or your own beat file | the 16th-note grid that boundaries snap toward |
-| phone posteriors | HuBERT forced aligner, **base** model (`models/hubert-base`: the shared encoder, ~109 MB, and its heads, ~19 MB) | per-frame phone probabilities; nucleus/edge phone features |
+| phone posteriors | HuBERT forced aligner, **base** model (`models/hubert-base`: the shared encoder, ~18 MB, and its heads, ~19 MB) | per-frame phone probabilities; nucleus/edge phone features |
 | boundary edge peaks + breath pauses | same base model | candidate boundary times; line-edge and breath cues |
 | edge peaks (second opinion) | HuBERT forced aligner, **combined** model (its heads in `models/hubert-combined`, ~14 MB, on the same encoder) | a second, independently trained set of boundary candidates |
 | full-song forced alignment | base (and, for English, combined) | the starting point for lines that are not anchored (the base alignment; the combined alignment when the base one collapsed on the line, see below); DP features |
@@ -19,7 +19,7 @@ The two devices give the same evidence up to float rounding (f0 within 0.0001 Hz
 | sustained notes | HarmoF0 (`models/harmof0`, ~5.5 MB), smoothed | sustained-note segmentation |
 | boundary frames + queries | the syllable-boundary model (`models/boundary`, ~6 MB: a head on the shared encoder, trained on GTSinger and the Namine Ritsu database), see [guided.md](guided.md) | the guided solver's score for every boundary candidate |
 
-The two HuBERT models have the same encoder, weight for weight, so it ships once and runs once per song (`scripts/split_hubert.py` makes the encoder and the two sets of heads from the original files and checks that the logits are identical). The boundary model's head reads the same pass, through a third output of the encoder.
+The two HuBERT models were trained on the same encoder, weight for weight, so one encoder serves both and runs once per song (`scripts/split_hubert.py` makes that encoder and the two sets of heads from the original files and checks that the logits are identical). The boundary model's head reads the same pass, through a third output of the encoder. The encoder that ships is a smaller stand-in for the original ([below](#the-shared-encoder-whisper-tiny-in-place-of-hubert)). It hears at most 30 s at a time: a song, and a pinned line longer than that, goes through in pieces of 30 s that overlap by 2 s.
 
 Dictionaries (`ds_cmudict-07b.txt` for English, `japanese_dict_full.txt` for romaji Japanese) sit next to the HuBERT models and give each word its phones. A word that is not in the dictionary is an error (give it explicit `phones` in a JSON lyrics file); words are never skipped, because skipping one would shift every later word of the alignment.
 
@@ -29,7 +29,31 @@ A forced alignment can collapse on a held melisma: one syllable takes most of th
 
 The large models store their weights in reduced precision; the computation stays float32. The HuBERT heads and RMVPE's recurrent part keep every large weight as float16 behind a cast back to float32 (half the original size). RMVPE's convolutions store their weights as 8-bit integers with a scale per output channel, which onnxruntime expands to float32 when it loads the model. The shared encoder and the boundary model store their MatMul weights as 8-bit integers (weight-only, a scale per block of 32) and the rest as float16.
 
-**The encoder in 8 bits** is 109 MB instead of 189. Its outputs move by less than 1%. Mean error in ms, float16 -> 8 bits, anchored / free (MUSDB18: lines pinned at both ends / free, word starts):
+## The shared encoder: Whisper tiny in place of HuBERT
+
+`hubert-base/encoder.onnx` is the encoder of [Whisper tiny](https://huggingface.co/openai/whisper-tiny), frozen, and a small connector after it: a linear map and three convolution blocks, trained to give the outputs that the original HuBERT encoder gives for the same vocal. The aligners' heads and the boundary head are unchanged. The connector learned from 5.7 h of singing (the 100 MUSDB18 training songs and GTSinger's Japanese recordings), without lyrics or labels. `research/encoder/stitch_encoder.py` on the research branch makes the file.
+
+Mean error in ms with the guided method, each error capped at 1 s, no beat snap on the MUSDB18, meltdown, suika_retro and Ritsu songs. None of them was in the training data:
+
+| | HuBERT, 109 MB | Whisper tiny, 18 MB |
+|---|---|---|
+| 22 held-out English songs (MUSDB18 test), nothing pinned | 58.2 | 57.5 |
+| the same, lines pinned at both ends | 44.7 | 40.6 |
+| the other 23 MUSDB18 test songs, nothing pinned / pinned | 78.9 / 47.0 | 76.9 / 44.7 |
+| breaked and breaked_retro, nothing pinned | 20.6 | 20.8 |
+| the same two, pinned, no beat snap | 22.1 and 19.4 | 23.4 and 19.7 |
+| suika_retro (Japanese), nothing pinned / pinned | 24.6 / 22.3 | 23.4 / 22.6 |
+| meltdown (Japanese Vocaloid song, times from its VSQ), nothing pinned / pinned | 32.3 / 34.6 | 32.2 / 26.1 |
+| 10 Ritsu test songs, nothing pinned | 6.6 | 6.85 |
+
+- With nothing pinned the differences are within the noise. Single songs move both ways: one of the 45 English songs goes from 152 to 244 ms, another from 129 to 81.
+- With nothing pinned, two line ends of meltdown come 1.1 s early; with HuBERT none was more than 0.2 s off.
+- **The other methods lose on breaked_retro**, nothing pinned: trained 14.2 -> 22.7 ms (its weights were fitted to this song with the HuBERT evidence), simple 20.0 -> 26.7, analytic 23.1 -> 34.3. On the other three annotated songs trained moves by -2.8 to +1.4 ms, simple by -5.9 to -1.4, analytic by +2.7 to +3.1.
+- A 194 s song goes through the encoder in 0.35 s instead of 1.5 on the GPU, and in 1.6 s instead of 18 on the CPU.
+
+The measurements below and in the other documents were made with the HuBERT encoder.
+
+**That encoder in 8 bits** is 109 MB instead of 189. Its outputs move by less than 1%. Mean error in ms, float16 -> 8 bits, anchored / free (MUSDB18: lines pinned at both ends / free, word starts):
 
 | Method | 45 English songs (MUSDB18 test) | 10 Ritsu test songs | 3 annotated songs |
 |---|---|---|---|
@@ -61,7 +85,7 @@ For a 194 s song on an RTX 3060 and a 6-core Ryzen 5 3600, `prepare` takes about
 | beats (Beat This!) | 2.5 s | 7.3 s |
 | RMVPE | 2.6 s | 6.8 s |
 | Swift-F0 + HarmoF0 | 2.6 s | 24.6 s |
-| HuBERT base + combined (one pass of the shared encoder) | 4.1 s | 12.7 s |
+| HuBERT base + combined (one pass of the shared encoder; measured with the 109 MB one) | 4.1 s | 12.7 s |
 | boundary model (its head; the encoder is counted above) | 1.1 s | 1.4 s |
 
 ## Input audio

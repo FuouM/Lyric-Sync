@@ -186,8 +186,9 @@ export interface SongChunk {
 }
 
 /**
- * The speech encoder that the base and combined aligners (scripts/split_hubert.py) and the boundary model's head have in common. Give all
- * of them the same instance and it runs once over the audio they share: it keeps the features of the last song and of the last line slice.
+ * The speech encoder that the base and combined aligners and the boundary model's head have in common (docs/evidence.md). It hears at most
+ * SONG_CHUNK_SEC at a time. Give all of them the same instance and it runs once over the audio they share: it keeps the features of the last
+ * song and of the last line slice.
  */
 export class HubertEncoder {
   private session: ort.InferenceSession | null = null;
@@ -209,7 +210,7 @@ export class HubertEncoder {
     return { features: { 'encoder/units_aligned': units, 'encoder/curves': curves }, boundary };
   }
 
-  /** Features of a short piece of audio, run in one go. */
+  /** Features of a piece of audio of at most SONG_CHUNK_SEC, run in one go. */
   public async encode(audio: Float32Array): Promise<HubertFeatures> {
     if (this.slice?.audio !== audio) this.slice = { audio, features: (await this.run(audio)).features };
     return this.slice.features;
@@ -599,16 +600,20 @@ export class HubertAligner {
 
     const { phSeq, wordSeq, phIdxToWordIdx } = this.g2p.g2pWords(words);
     const wavLength = audioSlice.length / this.sampleRate;
-    const outputs = await this.session.run(await this.encoder.encode(audioSlice));
-
-    const phFrameTensor = outputs.ph_frame_logits;
-    const phEdgeTensor = outputs.ph_edge_logits;
-    if (!phFrameTensor || !phEdgeTensor) {
-      throw new Error('Missing expected logits in HuBERT model outputs');
+    let phFrameData: Float32Array;
+    let phEdgeData: Float32Array;
+    if (wavLength > SONG_CHUNK_SEC) {
+      ({ frameLogits: phFrameData, edgeLogits: phEdgeData } = await this.stitchChunkedLogits(audioSlice));
+    } else {
+      const outputs = await this.session.run(await this.encoder.encode(audioSlice));
+      const phFrameTensor = outputs.ph_frame_logits;
+      const phEdgeTensor = outputs.ph_edge_logits;
+      if (!phFrameTensor || !phEdgeTensor) {
+        throw new Error('Missing expected logits in HuBERT model outputs');
+      }
+      phFrameData = phFrameTensor.data as Float32Array;
+      phEdgeData = new Float32Array(phEdgeTensor.data as Float32Array);
     }
-
-    const phFrameData = phFrameTensor.data as Float32Array;
-    const phEdgeData = new Float32Array(phEdgeTensor.data as Float32Array);
 
     const { words: decodedWords } = this.decoder.decode(
       phFrameData,
