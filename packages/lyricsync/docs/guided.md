@@ -6,7 +6,7 @@ The simple solver's vote-count chain ([simple.md](simple.md)) plus a trained **s
 
 `models/boundary/` (`head.onnx`, `queries.onnx`, `config.json`), run by `prepare` (about 1 s for a 3.2 min song on the GPU, 1.4 s on the CPU). It is a small head on the speech encoder that the HuBERT aligners already run over the whole song (`models/hubert-base/encoder.onnx`, see [evidence.md](evidence.md)). The output goes into the evidence (`boundary.bin`, `boundary.json`). The evidence key includes a fingerprint of the model, so after a model update `prepare` extracts the evidence of each workspace again (the first `prepare` after the update takes the full time).
 
-- **Audio side** (`head.onnx`): the encoder (chinese-hubert-base, frozen) runs on 30 s chunks that overlap by 2 s. Its third output, `encoder/boundary`, is a mix of its 13 hidden layers with weights learned for this head. The head joins that mix with a log-mel spectrogram of the same chunk (the vocal at 16 kHz, band-limited resampling, peak-normalised) and runs convolutions only. Out comes, at 100 frames per second, a 64-wide embedding and a context-free boundary logit. The log-mel level is the mean of the sung frames (within 40 dB of the loudest): a mean over all frames would shift with the silence in a chunk.
+- **Audio side** (`head.onnx`): the encoder runs on 30 s chunks that overlap by 2 s. Its third output, `encoder/boundary`, stands for a mix of the 13 hidden layers of chinese-hubert-base with weights learned for this head; the encoder that ships is a smaller model trained to give the same output ([evidence.md](evidence.md#the-shared-encoder-whisper-tiny-in-place-of-hubert)). The head joins that mix with a log-mel spectrogram of the same chunk (the vocal at 16 kHz, band-limited resampling, peak-normalised) and runs convolutions only. Out comes, at 100 frames per second, a 64-wide embedding and a context-free boundary logit. The log-mel level is the mean of the sung frames (within 40 dB of the loudest): a mean over all frames would shift with the silence in a chunk.
 - **Text side** (`queries.onnx`): each boundary is described by its phone context: the last two phones before it, the first three after it (`SIL` past a rest), the kind of boundary (line start, line end, word start, inside a word) and the language. English words are split into their sung syllables by maximal onset, the same rule the training labels follow. That description becomes a 64-wide query.
 - Score of boundary j at frame t: `embedding_t . query_j / 8 + logit_t`. Inside a boundary's candidate span (plus 0.1 s either side) a softmax over frames turns the scores into a distribution P.
 
@@ -54,9 +54,9 @@ In free mode the difference on the English songs is not significant. The loss of
   A clean song takes two solves. The thresholds come from the gap between the two groups; the strength from a guide-weight sweep on the Ritsu test songs. A fixed weight of 15 (= 4.5 x 3.33) gives the same Ritsu numbers but costs the annotated songs +2.1 / +1.9 ms and pdoom and breaked_jazzpop about +30 ms in free mode. The model was fine-tuned on the 40 other Ritsu songs, so how sharp it is on clean vocals unlike its training data (clean English) is not measured.
 - `review`: each boundary's expected error comes from the chain's own posterior, its scores read as log-potentials. On the annotated songs (free mode) the mean expected error of the listed boundaries is 40 ms against 35 ms real, and it ranks lines about as well as the trained method's CRF posterior (Spearman 0.51 against 0.55). It ranks, it does not measure: treat it as "look here first".
 
-## Whole-song aligner (English)
+## Whole-song aligner
 
-The solver above only searches about a second around a starting estimate. When both forced aligners lose their place (an ad-lib, a repeated phrase, a held note), the line stays lost. For English, `globalBoundaryTimes` (`src/engine/global_align.ts`) now supplies that estimate. It is one left-to-right Viterbi pass over the whole song at 50 steps per second:
+The solver above only searches about a second around a starting estimate. When both forced aligners lose their place (an ad-lib, a repeated phrase, a held note), the line stays lost. `globalBoundaryTimes` (`src/engine/global_align.ts`) supplies that estimate: for every line in English, and in Japanese for every line that is not pinned at both ends. It is one left-to-right Viterbi pass over the whole song at 50 steps per second:
 
 - Each syllable is a chain onset -> vowel -> coda. Before every word there may be a gap, which absorbs silence and singing that is not in the lyrics.
 - Entering a vowel earns the boundary model's score for that boundary. Every step earns the base aligner's posterior of the state's phone.
@@ -74,7 +74,17 @@ The solver above only searches about a second around a starting estimate. When b
 
 The held-out songs are a tie (free: 8 better, 9 worse). What it buys is the held words.
 
-`priorWeight` is 1 for English (0.3 elsewhere), because the estimate deserves more trust. Japanese does not use any of this (`globalPrior: 0`): there was no Japanese song material to measure it on.
+`priorWeight` is 1 for English (0.3 for Japanese), because the estimate deserves more trust.
+
+**Japanese** (`globalPrior: 1`, `globalAnchored: 0`). What it repairs: a forced aligner that squeezes the held last mora of a line and starts the next line inside it, more than a second early. Error in ms, each capped at 1 s, no beat snap, without -> with:
+
+| | Syllable starts | Line ends | Starts over 0.3 s off |
+|---|---|---|---|
+| meltdown, nothing pinned (646 syllables) | 32.2 -> 31.0 | 69 -> 32 | 15 -> 11 |
+| suika_retro, nothing pinned (333) | 23.4 -> 24.5 | 196 -> 215 | 0 -> 1 |
+| 10 Ritsu test songs, nothing pinned (3915) | 6.85 -> 6.88 | 12 -> 11 | 2 -> 2 |
+
+Lines pinned at both ends keep the estimate from their own cut of the audio: with the whole-song estimate meltdown's went from 25 to 35 ms. The choice was made on these songs, and only two of them are not by the Ritsu voice. Everything from here to the end of this section is about English.
 
 **Benchmark.** 44 English songs of the MUSDB18 test set (true vocal stems, Zenodo 1117372) with word-level annotations (Zenodo 15547046) and lyrics (Zenodo 3989267). Constants were set on 22 songs (every second one in sorted order), then the other 22 were run once. Error = word start against the label, each word capped at 1 s, no beat snap. The labels have a constant 200 ms offset, which was removed, and mark a word's first consonant where the solver marks the vowel; a median offset per initial consonant, taken from the previous solver on the tuning songs, corrects for that. Previous -> new:
 
@@ -106,7 +116,7 @@ Measured on the 39 songs of [MUSDB-ALT](https://huggingface.co/datasets/jazasyed
 
 - With complete lyrics the aligners already find the sections, so marks change nothing. They help when the lyrics and the singing do not match.
 - Marks 8 s off (3 s outside the window) cost one more line with complete lyrics (24 / 5). A steeper penalty lost far more (27 lines over 2 s instead of 3, on five songs); the slopes were chosen on those five songs, which are part of the table. On the other 34, one section left out: 58 / 41, 1.05 s without marks, 51 / 35, 0.83 s with every section marked.
-- Japanese was not measured. There only the forced aligner uses the windows.
+- Japanese was not measured.
 
 ## Accuracy
 
