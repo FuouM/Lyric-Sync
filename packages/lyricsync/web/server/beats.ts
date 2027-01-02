@@ -139,6 +139,11 @@ export function refitTempoMap(roots: SongsRoots, id: string, map: TempoMap, busy
   return run;
 }
 
+/** Other programs follow these files, so one that stays the same is not written again. */
+function writeChanged(file: string, text: string): void {
+  if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== text) fs.writeFileSync(file, text, "utf8");
+}
+
 async function refit(roots: SongsRoots, id: string, map: TempoMap): Promise<{ tempoMap: TempoMap; beats: BeatsDocument }> {
   const dir = songDirOf(roots, id);
   const inRange = (bpm: number) => Number.isFinite(bpm) && bpm >= 40 && bpm <= 260;
@@ -151,14 +156,16 @@ async function refit(roots: SongsRoots, id: string, map: TempoMap): Promise<{ te
   const prompt = readPromptManifest(roots, id);
   const doc = await songBeatsDocument(dir, { ...prompt, nearestBpm: map.nearestBpm, tempoChanges: map.tempoChanges, beatPins: map.beatPins, grid: map.grid });
 
-  const json = `${JSON.stringify(doc, null, 2)}\n`;
-  backupSongFiles(dir, ["user_input/prompt.yaml"], "tempo-map");
   fs.mkdirSync(path.dirname(paths.timingFile), { recursive: true });
-  fs.writeFileSync(paths.timingFile, json, "utf8");
+  writeChanged(paths.timingFile, `${JSON.stringify(doc, null, 2)}\n`);
   const evidenceBeats = path.join(paths.workspaceDir, "evidence", "beats.json");
-  if (fs.existsSync(evidenceBeats)) fs.writeFileSync(evidenceBeats, `${JSON.stringify(doc)}\n`, "utf8");
-  const promptText = withBeatMap(fs.readFileSync(paths.promptFile, "utf8"), map.nearestBpm, map.tempoChanges, map.beatPins);
-  fs.writeFileSync(paths.promptFile, withGridMode(promptText, map.grid), "utf8");
+  if (fs.existsSync(evidenceBeats)) writeChanged(evidenceBeats, `${JSON.stringify(doc)}\n`);
+  const oldPrompt = fs.readFileSync(paths.promptFile, "utf8");
+  const newPrompt = withGridMode(withBeatMap(oldPrompt, map.nearestBpm, map.tempoChanges, map.beatPins), map.grid);
+  if (newPrompt !== oldPrompt) {
+    backupSongFiles(dir, ["user_input/prompt.yaml"], "tempo-map");
+    fs.writeFileSync(paths.promptFile, newPrompt, "utf8");
+  }
 
   return { tempoMap: { nearestBpm: map.nearestBpm, tempoChanges: map.tempoChanges, beatPins: map.beatPins, grid: map.grid }, beats: doc };
 }

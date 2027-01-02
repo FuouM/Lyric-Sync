@@ -114,7 +114,10 @@ export function handleStore(root: FileSystemDirectoryHandle): SongStore {
       const h = await fileHandle(path, true);
       if (!h) throw new Error(`Cannot write ${path}.`);
       const before = await h.getFile();
-      if (before.size > 0 && (await before.text()) !== text) await backup(path, before);
+      if (before.size > 0) {
+        if ((await before.text()) === text) return before.lastModified;
+        await backup(path, before);
+      }
       const w = await h.createWritable();
       await w.write(text);
       await w.close();

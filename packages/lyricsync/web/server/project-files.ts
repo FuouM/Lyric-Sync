@@ -3,7 +3,7 @@
 //   GET /api/project/<id>/file/<path>   file bytes; header X-Mtime-Ms; 404 when missing
 //   PUT /api/project/<id>/file/<path>   writes the body; only the calibration files (lyrics.calibrated.json and lyrics.calibrated.<singer id>.json),
 //                                       prompt.yaml (bar 1) and placements.json are writable; a changed file is first copied to
-//                                       backups/ (src/song-backups.ts); returns { mtimeMs }
+//                                       backups/ (src/song-backups.ts), an equal one is left alone; returns { mtimeMs }
 //   GET /api/project/<id>/list/<path>   { names } in a folder under backups/ ([] when missing), for the editor's backup list
 // GET serves any file of the song folder, so the render wavs under generated/renders are readable. PUT never writes there.
 // Paths stay inside <songs>/<id> (dev.ts --songs).
@@ -55,7 +55,10 @@ export function writeProjectFile(roots: SongsRoots, id: string, rel: string, bod
     throw new ProjectFileError(403, `Only ${Object.keys(WRITABLE).join(", ")} and user_input/lyrics.calibrated.<singer id>.json are writable.`);
   }
   const file = resolve(roots, id, rel);
-  if (fs.existsSync(file) && !Buffer.from(body).equals(fs.readFileSync(file))) backupSongFiles(findSongDir(roots, id)!, [rel], "save");
-  fs.writeFileSync(file, body);
+  const old = fs.existsSync(file) ? fs.readFileSync(file) : null;
+  if (!old?.equals(body)) {
+    if (old) backupSongFiles(findSongDir(roots, id)!, [rel], "save");
+    fs.writeFileSync(file, body);
+  }
   return { mtimeMs: fs.statSync(file).mtimeMs };
 }

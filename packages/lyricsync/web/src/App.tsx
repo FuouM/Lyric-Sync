@@ -333,28 +333,30 @@ export function App() {
     );
   };
 
-  /** Apply a mutation to a copy of the document. `undoable=false` is used while a drag is in progress. */
+  /** Apply a mutation to a copy of the document. `undoable=false` is used while a drag is in progress. One that changes nothing is no edit. */
   const edit = (fn: (doc: CalibrationDoc) => void, message: string, undoable = true) => {
     const cur = calDoc();
     if (!cur) return;
-    if (undoable) snapshot();
     const next = structuredClone(cur);
     fn(next);
+    setStatus(message);
+    if (JSON.stringify(next) === JSON.stringify(cur)) return;
+    if (undoable) snapshot();
     setCalDoc(next);
     setDirty(true);
-    setStatus(message);
   };
 
   /** Apply a mutation to a copy of the lane placements. `undoable=false` is used while a lane is dragged. */
   const editPlacements = (fn: (p: Placements) => void, message: string, undoable = true) => {
     const cur = placements();
     if (!cur) return;
-    if (undoable) snapshotPlacements();
     const next = structuredClone(cur);
     fn(next);
+    setStatus(message);
+    if (JSON.stringify(next) === JSON.stringify(cur)) return;
+    if (undoable) snapshotPlacements();
     setPlacements(next);
     setPlacementsDirty(true);
-    setStatus(message);
   };
 
   /** Restores the state of `step` and returns the step that takes it back. */
