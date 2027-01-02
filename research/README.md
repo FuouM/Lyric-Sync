@@ -190,7 +190,7 @@ Notes on the first, 2-hour runs in the table above:
 
 - Neither differs clearly from the shipped encoder on the held-out songs. TinyASR gains on the tuning songs and not on the held-out ones, where PR_Happy_Daze goes from 93 to 514 ms.
 - Both end some lines of meltdown wrongly. Not explained yet.
-- The TinyASR file also gives the output that the English lyrics draft needs, whose own encoder is 72 MB. The app does not use that yet.
+- The TinyASR file also gives the output that the English lyrics draft needs, whose own encoder is 67 MB. The app does not use that yet.
 - `stitch_encoder.py` held all the data in float32 (10 GB, which made the machine swap: 2.6 s a step). It now stays in float16: 6 GB and 0.3 s a step.
 
 ### A ready-made Whisper tiny file: 18 MB and the same timing in English
