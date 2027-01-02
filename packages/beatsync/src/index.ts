@@ -11,3 +11,5 @@ export * from './tracker.ts';
 export * from './device.ts';
 export * from './features.ts';
 export * from './onsets.ts';
+export * from './tap.ts';
+export { findHits, type Transform } from './hits.ts';
