@@ -9,7 +9,10 @@ import * as fs from 'node:fs';
 import * as ort from 'onnxruntime-node';
 import { executionProviders } from 'beatsync';
 import { stripPunctuation } from './lyrics/clean.ts';
-import { japaneseLyricsToRomaji } from './lyrics/kana-node.ts';
+import type { HeardSong, HeardUnit } from './lyrics/compare.ts';
+import { dictionaryG2P } from './lyrics/dictionary.ts';
+import { kanaMorae, lyricWord, type JapaneseReader } from './lyrics/kana.ts';
+import { japaneseLyricsToRomaji, loadMecariReader } from './lyrics/kana-node.ts';
 import { modelFile } from './paths.ts';
 import type { Language } from './types.ts';
 
@@ -26,6 +29,8 @@ export interface LyricsDraft {
   text: string;
   /** As heard: Japanese in pieces of kanji and kana. */
   words: DraftWord[];
+  /** The same for comparing with lyrics the user has (src/lyrics/compare.ts). */
+  heard: HeardSong;
 }
 
 /** Of each language: the model folder, how many tokens its context network takes, and draftText's `pauseRatio`. */
@@ -55,6 +60,8 @@ const WORD_MARK = '\u2581';
 const LINE_PAUSE_SEC = 0.9;
 const PHRASE_WEIGHT = 1.3;
 const STANZA_PAUSE_SEC = 4;
+/** The shortest and the longest time that a heard mora is given. */
+const MORA_SEC = [0.02, 0.25] as const;
 const ALWAYS_CAPITAL = /^I(?:'(?:m|ll|ve|d))?$/;
 /** Tokens that are not text, e.g. "<unk>". */
 const SPECIAL_TOKEN = /^<.+>$/;
@@ -100,18 +107,68 @@ export function songPieces(samples: Float32Array): Array<[number, number]> {
   return pieces;
 }
 
-/** The words as lyrics text: lines at pauses, stanzas at long ones. No space between two Japanese pieces. */
-export function draftText(words: readonly DraftWord[], pauseRatio: number): string {
+/** "1" for every 0.1 s in which there is voice, "0" for the others. */
+function voicedTenths(samples: Float32Array): string {
+  const level = levels(samples); // each over 0.1 s, every 20 ms
+  const floor = level.reduce((a, b) => Math.max(a, b), 0) * 10 ** (SILENCE_DB / 20);
+  let voiced = '';
+  for (let i = 2; i < level.length; i += 5) voiced += level[i]! > floor ? '1' : '0';
+  return voiced;
+}
+
+/** The words in lines: a new one at a pause. `stanza`: the pause before the line is a long one. */
+function draftLines(words: readonly DraftWord[], pauseRatio: number): Array<{ words: DraftWord[]; stanza: boolean }> {
   const gaps = words.slice(1).map((w, i) => w.start - words[i]!.start).sort((a, b) => a - b);
   const pause = Math.max(LINE_PAUSE_SEC, pauseRatio * (gaps[gaps.length >> 1] ?? 0));
-  let text = '';
+  const lines: Array<{ words: DraftWord[]; stanza: boolean }> = [];
   words.forEach((w, i) => {
-    const gap = i === 0 ? 0 : w.start - words[i - 1]!.start;
-    const newLine = gap * (w.opensPhrase ? PHRASE_WEIGHT : 1) > pause;
-    const between = ENDS_JAPANESE.test(text) && STARTS_JAPANESE.test(w.w) ? '' : ' ';
-    text += (i === 0 ? '' : !newLine ? between : gap > STANZA_PAUSE_SEC ? '\n\n' : '\n') + w.w;
+    const gap = i === 0 ? Infinity : w.start - words[i - 1]!.start;
+    if (gap * (w.opensPhrase ? PHRASE_WEIGHT : 1) > pause) lines.push({ words: [w], stanza: i > 0 && gap > STANZA_PAUSE_SEC });
+    else lines.at(-1)!.words.push(w);
   });
-  return text;
+  return lines;
+}
+
+/** The words of a line as text. No space between two Japanese pieces. */
+const lineText = (words: readonly DraftWord[]): string =>
+  words.reduce((text, { w }) => text + (text === '' || (ENDS_JAPANESE.test(text) && STARTS_JAPANESE.test(w)) ? '' : ' ') + w, '');
+
+/** The words as lyrics text: lines at pauses, stanzas at long ones. */
+export function draftText(words: readonly DraftWord[], pauseRatio: number): string {
+  return draftLines(words, pauseRatio)
+    .map((l, i) => (i === 0 ? '' : l.stanza ? '\n\n' : '\n') + lineText(l.words))
+    .join('');
+}
+
+/** The heard words as units with times. */
+export function heardWords(words: readonly DraftWord[], pauseRatio: number): HeardUnit[] {
+  return draftLines(words, pauseRatio).flatMap((l) => l.words.map((w, k) => ({ sound: w.w, start: w.start, word: w.w, ...(k === 0 ? { line: true } : {}) })));
+}
+
+/** Heard kanji and kana as morae with times: each line is read as a whole, and a word's morae share the time up to the next word. */
+export function heardMorae(words: readonly DraftWord[], pauseRatio: number, reader: JapaneseReader): HeardUnit[] {
+  const g2p = dictionaryG2P('ja');
+  const read: Array<{ start: number; word: string; morae: string[]; line: boolean }> = [];
+  for (const l of draftLines(words, pauseRatio)) {
+    const chars = l.words.flatMap((w) => [...w.w].map((ch) => ({ ch, start: w.start })));
+    let at = 0;
+    let line = true;
+    for (const w of reader.read(lineText(l.words))) {
+      const surface = [...w.surface].filter((ch) => ch.trim() !== '');
+      if (surface.length === 0) continue;
+      const k = chars.findIndex((c, i) => i >= at && c.ch === surface[0]);
+      const start = (chars[k] ?? chars[Math.min(at, chars.length - 1)]!).start;
+      if (k >= 0) at = k + surface.length;
+      const morae = kanaMorae(w.pron);
+      if (morae.length === 0) continue;
+      read.push({ start, word: lyricWord(morae, g2p), morae: morae.map((m) => m.text), line });
+      line = false;
+    }
+  }
+  return read.flatMap((w, i) => {
+    const step = Math.min(MORA_SEC[1], Math.max(MORA_SEC[0], ((read[i + 1]?.start ?? Infinity) - w.start) / w.morae.length));
+    return w.morae.map((sound, k) => ({ sound, start: w.start + k * step, ...(k === 0 ? { word: w.word } : {}), ...(k === 0 && w.line ? { line: true } : {}) }));
+  });
 }
 
 /** Tokens with their times -> words. A token that starts with WORD_MARK starts a word. */
@@ -164,10 +221,11 @@ export async function draftLyrics(
     const heard = await hear(samples, vocabulary, pack.context, { encoder, context, tokens }, onProgress);
     if (language === 'en') {
       const words = wordsOfTokens(heard);
-      return { text: draftText(words, pack.pauseRatio), words };
+      return { text: draftText(words, pack.pauseRatio), words, heard: { language, units: heardWords(words, pack.pauseRatio), voiced: voicedTenths(samples) } };
     }
     const words = piecesOfJapanese(heard);
-    return { text: (await japaneseLyricsToRomaji(draftText(words, pack.pauseRatio))).text, words };
+    const units = heardMorae(words, pack.pauseRatio, await loadMecariReader());
+    return { text: (await japaneseLyricsToRomaji(draftText(words, pack.pauseRatio))).text, words, heard: { language, units, voiced: voicedTenths(samples) } };
   } finally {
     await Promise.all([encoder.release(), context.release(), tokens.release()]);
   }

@@ -20,7 +20,8 @@ import {
 import { isRecord, isStringArray } from "../../src/guards.ts";
 import { findSongDir, songInputs, type SongsRoots } from "../../src/song-folder.ts";
 import { backupSongFiles } from "../../src/song-backups.ts";
-import { calibrationFromSolve, checkLyrics, syncLines } from "./wizard.ts";
+import { addHeardStarts } from "../../src/lyrics/compare.ts";
+import { calibrationFromSolve, checkLyrics, readHeardSong, syncLines } from "./wizard.ts";
 import { inferenceDevice } from "./device.ts";
 
 export interface ReanalyzeJob {
@@ -331,6 +332,8 @@ export function updateLyrics(
   const parsed = parseLyricsText(input.text, inputs.language, input.pronunciations ?? {});
   const def = parsed.definition;
   if (def.lines.length === 0) throw new Error("Lyrics cannot be empty.");
+  const heard = readHeardSong(dir, inputs.vocalPath);
+  const placed = heard ? addHeardStarts(def, input.text, input.pronunciations ?? {}, heard) : 0;
 
   const calFile = path.join(dir, "user_input", "lyrics.calibrated.json");
   interface RawCalWord {
@@ -439,6 +442,7 @@ export function updateLyrics(
   job = current;
   const say = (m: string) => current.log.push(m);
   say(`Saved updated lyrics: ${def.lines.length} lines, ${def.lines.reduce((n, l) => n + syllableCount(l), 0)} syllables.`);
+  if (placed > 0) say(`Found about where ${placed} of the ${def.lines.length} lines start, from the words heard in the vocal.`);
   say("Updating audio evidence (alignments, boundary queries)…");
   const t0 = Date.now();
 

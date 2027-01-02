@@ -1,7 +1,7 @@
 // packages/lyricsync/web/src/components/wizard/ListenBar.tsx
 // The player above the wizard's lyrics editor, for typing what one hears: the vocal stem or the mix with its waveform, slower speeds at
 // the same pitch, a stretch that repeats, and rough marks for where the sections start. Its keys are Alt + a letter, so they work while the cursor is in the text.
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { LcdDigits } from "soulwindow/solid/pro";
 import { readTokens } from "soulwindow/runtime";
 import { formatSectionTime } from "../../../../src/lyrics/scan.ts";
@@ -39,6 +39,8 @@ export interface ListenBarProps {
   /** 0-based line of the text cursor. */
   cursorLine: number | null;
   onMarkSection: (lineNo: number, at: number | null) => void;
+  /** Each new value plays from there. */
+  playFrom: { at: number } | null;
   /** Goes to the step where the files are chosen. */
   onChooseAudio: () => void;
 }
@@ -134,6 +136,23 @@ function Player(props: ListenBarProps & { source: ListenSource; track: ListenTra
     last = to; // a jump past the end of the repeat is not playing past it
     setTime(to);
   };
+  createEffect(
+    on(
+      () => props.playFrom,
+      (p) => {
+        if (!p) return;
+        if (audio.readyState >= HTMLMediaElement.HAVE_METADATA) {
+          seek(p.at);
+          play();
+          return;
+        }
+        // Still loading: onLoaded goes there.
+        setTime(p.at);
+        resume = true;
+      },
+      { defer: true }
+    )
+  );
   const setRate = (rate: number) => {
     audio.playbackRate = rate;
     patch({ rate });
