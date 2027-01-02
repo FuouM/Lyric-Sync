@@ -1472,8 +1472,10 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    height: 26px;
-    padding: 0 8px;
+    gap: 10px;
+    flex-shrink: 0;
+    min-height: 26px;
+    padding: 2px 8px;
     background: var(--sys-control-bg);
     border-bottom: 1px solid var(--sys-border-dark);
     font-size: 11px;
@@ -1485,6 +1487,17 @@
     display: flex;
     align-items: center;
     gap: 10px;
+  }
+
+  /* Too many buttons for a narrow editor: they take a second row, since the card cuts off what overflows. */
+  .daw-cm-toolbar-right {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 2px 6px;
+  }
+
+  .daw-cm-toolbar-right .win-button {
+    white-space: nowrap;
   }
 
   .daw-cm-toolbar-title {
