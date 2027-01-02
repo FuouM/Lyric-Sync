@@ -150,7 +150,7 @@ A finer boundary grid does not help by itself: the boundary model's curve resamp
 
 ### Whisper tiny or TinyASR behind a connector, trained on clean data
 
-The next section tests a ready-made file of unknown training data. Here both connectors are trained by us on the same vocals, none of them a test song: the loudest minute of 80 MUSDB18 training songs and 41 minutes of GTSinger's Japanese singing (`encoder/stitch_data.py`), 1200 steps, about 6 minutes each on 6 CPU threads (`encoder/stitch_cpu.py encoder/stitch_encoder.py ...`). The front encoders and the heads stay frozen. Nothing pinned, prepared on the CPU, each error capped at 1 s:
+The next section tests a ready-made file of unknown training data. Here both connectors are trained by us on the same vocals, none of them a test song: the loudest minute of 80 MUSDB18 training songs and 41 minutes of GTSinger's Japanese singing (`encoder/stitch_data.py`), 1200 steps, about 6 minutes each on 6 CPU threads (`encoder/stitch_encoder.py`, with the GPU hidden). The front encoders and the heads stay frozen. Nothing pinned, prepared on the CPU, each error capped at 1 s:
 
 | Songs | Shipped encoder (109 MB) | Whisper tiny (18 MB) | TinyASR English (75 MB) |
 |---|---|---|---|
@@ -162,10 +162,35 @@ The next section tests a ready-made file of unknown training data. Here both con
 | suika_retro (Japanese) | 24.6 ms | 24.3 ms | 25.7 ms |
 | 10 Ritsu songs (Japanese, synthetic voice) | 6.6 ms | 6.75 ms (-0.3 to +0.5) | 7.5 ms (+0.3 to +1.7) |
 
+**More singing, on the GPU.** 2.5 minutes of each of the 100 MUSDB18 training songs and 160 minutes of GTSinger's Japanese (`stitch_data.py <out> 100 2.5 160 2.5`), 4000 steps (under 2 minutes; listening takes 3 to 7). The TinyASR fronts got 5 of the 6.9 hours, to save memory. One TinyASR model covers one group of languages; no model of theirs has both English and Japanese:
+
+| Songs | Shipped encoder (109 MB) | Whisper tiny (18 MB) | TinyASR `en-es-it-pt` (75 MB) | TinyASR `ja` (81 MB) |
+|---|---|---|---|---|
+| 2 annotated | 20.6 ms | 20.8 ms | 20.5 ms | 22.2 ms |
+| 23 MUSDB tuning songs | 78.9 ms | 76.9 ms (-6.2 to +2.0) | 77.8 ms (-4.8 to +2.7) | 76.0 ms (-6.2 to +0.1) |
+| 22 MUSDB held-out songs | 58.2 ms | **57.5 ms** (-6.6 to +4.2) | 61.4 ms (-2.0 to +11.2) | |
+| meltdown | 32.3 ms | 32.2 ms | 31.0 ms | 31.8 ms |
+| meltdown, line ends | 27.5 ms | 69.5 ms | 68.0 ms | 71.9 ms |
+| suika_retro | 24.6 ms | 23.4 ms | 24.5 ms | 25.4 ms |
+| 10 Ritsu songs | 6.6 ms | 6.85 ms (-0.2 to +0.7) | 7.7 ms (0.0 to +2.5) | 7.4 ms (-0.1 to +1.8) |
+
+Both ends of every line pinned, starts inside the lines (`eval/pinned_lines.ts`):
+
+| Songs | Shipped encoder | Whisper tiny |
+|---|---|---|
+| 23 MUSDB tuning songs | 47.0 ms | 44.7 ms |
+| 22 MUSDB held-out songs | 44.7 ms | **40.6 ms** |
+| breaked / breaked_retro | 22.1 / 19.4 ms | 23.4 / 19.7 ms |
+| suika_retro | 22.3 ms | 22.6 ms |
+| meltdown | 34.6 ms | 26.1 ms |
+
+**Whisper tiny is the one to ship.** The held-out songs were used for each of these models, so they are no longer a clean test for choosing between small differences. The_Sunshine_Garcia_Band stays worse (152 -> 244 ms, nothing pinned).
+
+Notes on the first, 2-hour runs in the table above:
+
 - Neither differs clearly from the shipped encoder on the held-out songs. TinyASR gains on the tuning songs and not on the held-out ones, where PR_Happy_Daze goes from 93 to 514 ms.
 - Both end some lines of meltdown wrongly. Not explained yet.
 - The TinyASR file also gives the output that the English lyrics draft needs, whose own encoder is 72 MB. The app does not use that yet.
-- Not tested: pinned lines, the GPU.
 - `stitch_encoder.py` held all the data in float32 (10 GB, which made the machine swap: 2.6 s a step). It now stays in float16: 6 GB and 0.3 s a step.
 
 ### A ready-made Whisper tiny file: 18 MB and the same timing in English

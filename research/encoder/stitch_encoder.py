@@ -1,7 +1,8 @@
 # Stitches a small pretrained speech encoder to the aligner and boundary heads. Both stay frozen; only a small connector between them is trained,
 # to give what the shared encoder (models/hubert-base/encoder.onnx) would have given. It needs vocals, no lyrics or labels. The result has the
 # inputs and outputs of the shared encoder and replaces it. The small encoder (front) is one of
-#   models/lyrics-draft/encoder.onnx   TinyASR, English; the result also has its "encoder/words", so one file can serve the lyrics draft too
+#   models/lyrics-draft/encoder.onnx   TinyASR en-es-it-pt; the result also has its "encoder/words", so one file can serve the lyrics draft too
+#   models/lyrics-draft-ja/encoder.onnx   the same with TinyASR ja
 #   a folder with openai/whisper-tiny  (config.json, model.safetensors), 8M parameters, multilingual
 # The models are part of the evidence fingerprint, so songs are prepared anew after a swap.
 # needs: numpy, onnx, onnxruntime, torch, soundfile, scipy; transformers and torchaudio for Whisper
@@ -26,6 +27,8 @@ CHUNK, HOP = 30 * SR, 28 * SR  # as the app runs the encoder (src/evidence/huber
 LAST = "encoder//hubert/encoder/layers.11/final_layer_norm/LayerNormalization_output_0"
 BOUNDARY = "encoder/boundary"
 TAPS = ["/encoder/encoders.0/layers.1/bypass/Add_output_0"] + ["/encoder/encoders.%d/out_combiner/Add_output_0" % i for i in range(1, 6)]  # (T, 1, d), 50 fps
+TAPS_JA = ["/encoder/encoders.%d/Add_%d_output_0" % k for k in ((0, 3), (1, 4), (2, 12), (3, 4))]  # its stacks run at 50, 25, 12.5 and 25 fps
+RATES_JA = [1, 2, 4, 2]
 WAVE16 = "encoder//resampler/resampler/Reshape_4_output_0"  # the shared encoder's own 16 kHz signal (1, samples)
 D = 768
 CROP = 200  # frames, 4 s
@@ -84,22 +87,34 @@ def whisper_onnx(folder, out):
     return path
 
 
-def session(path, extra):
+def session(path, extra, device):
     m = onnx.load(path)
     m.graph.output.extend(helper.make_tensor_value_info(n, TensorProto.FLOAT, None) for n in extra)
-    return ort.InferenceSession(m.SerializeToString(), providers=ort.get_available_providers())
+    o = ort.SessionOptions()
+    o.intra_op_num_threads, o.log_severity_level = 6, 3
+    return ort.InferenceSession(m.SerializeToString(), o, providers=["CUDAExecutionProvider" if device == "cuda" else "CPUExecutionProvider"])
 
 
-def listen(big, front, vocals, hours):
+def taps_of(front):
+    """The names of a TinyASR front's stacks, and how many 50 fps frames each of their frames lasts."""
+    names = {o for n in onnx.load(front).graph.node for o in n.output}
+    taps, rates = (TAPS, [1] * len(TAPS)) if TAPS[0] in names else (TAPS_JA, RATES_JA)
+    assert set(taps) <= names, front
+    return taps, rates
+
+
+def listen(big, front, vocals, hours, device, front_device):
     """[(song, front's frames, the shared encoder's frames)] of every chunk, on the shared encoder's frames."""
     whisper = front.name.endswith(".front.onnx")
-    b, f, out = session(big, [LAST, WAVE16]), session(front, [] if whisper else TAPS), []
+    names, rates = ([], []) if whisper else taps_of(front)
+    b, f, out = session(big, [LAST, WAVE16], device), session(front, names, front_device), []
     for k, x in chunks(vocals, hours):
         last, mix, wave = (o[0] for o in b.run([LAST, BOUNDARY, WAVE16], {"waveform": x[None]}))
         if whisper:
             taps = f.run(["taps"], {"wave16": wave[None]})[0][0]
         else:
-            taps = np.concatenate([o[:, 0] for o in f.run(TAPS, {"waveform": x[None]})], 1)
+            stacks = f.run(names, {"waveform": x[None]})
+            taps = np.concatenate([o[np.arange(len(stacks[0])) // r, 0] for o, r in zip(stacks, rates)], 1)
         n = len(last)
         taps = np.concatenate([taps, taps[-1:], taps[-1:]])[:n]
         out.append((k, torch.from_numpy(taps.astype(np.float16)), torch.from_numpy(np.concatenate([last, mix[:n]], 1).astype(np.float16))))
@@ -152,9 +167,13 @@ class Connector(nn.Module):
 
 
 def explained(net, held, dev):
-    p = torch.cat([net(x[None].to(dev).float())[0].cpu() for _, x, _ in held])
-    y = torch.cat([y.float() for *_, y in held])
-    return ["%.3f" % (1 - ((p - y)[:, s] ** 2).sum() / ((y - y.mean(0))[:, s] ** 2).sum()) for s in (slice(0, D), slice(D, None))]
+    mean = sum(y.double().sum(0) for *_, y in held) / sum(len(y) for *_, y in held)
+    left, whole = torch.zeros(2 * D, dtype=torch.float64), torch.zeros(2 * D, dtype=torch.float64)
+    for _, x, y in held:
+        y = y.double()
+        left += (net(x[None].to(dev).float())[0].cpu().double() - y).square().sum(0)
+        whole += (y - mean).square().sum(0)
+    return ["%.3f" % (1 - left[s].sum() / whole[s].sum()) for s in (slice(0, D), slice(D, None))]
 
 
 def train(data, steps, hold, dev):
@@ -162,10 +181,13 @@ def train(data, steps, hold, dev):
     held = [c for c in data if every and c[0] % every == every - 1]
     kept = [c for c in data if not (every and c[0] % every == every - 1)]
     data.clear()
-    x, y = (torch.cat([c[i] for c in kept]) for i in (1, 2))
-    kept.clear()
+    x, y = (torch.empty(sum(len(c[1]) for c in kept), kept[0][i].shape[1], dtype=torch.float16, device=dev) for i in (1, 2))
+    at = 0
+    while kept:  # one by one, so that the frames are never in memory twice
+        _, a, b = kept.pop()
+        x[at: at + len(a)], y[at: at + len(a)] = a.to(dev), b.to(dev)
+        at += len(a)
     print("training on %.0f min, %.0f min held out" % (len(x) / 3000, sum(len(c[1]) for c in held) / 3000), flush=True)
-    x, y = x.to(dev), y.to(dev)
     net = Connector(x, y).to(dev)
     weight = (net.y_std / net.y_std.mean()).clamp(0.2, 5)
     opt = torch.optim.AdamW(net.parameters(), lr=1e-3, weight_decay=0.05)
@@ -184,6 +206,11 @@ def train(data, steps, hold, dev):
         cycle.step()
         if step % 200 == 0:
             print("%d loss %.3f %.0f s" % (step, loss.item(), time.time() - t0), flush=True)
+        if held and step % 1000 == 0 and step < steps:
+            net.eval()
+            with torch.no_grad():
+                print("  held-out songs: layer 12 %s, boundary mix %s" % tuple(explained(net, held, dev)), flush=True)
+            net.train()
     net.eval()
     if held:
         with torch.no_grad():
@@ -253,9 +280,20 @@ def fuse(big, front, net, out):
               const("up", [160]), const("down", [441]), const("round", [440]), const("field", [400]), const("hop", [320])]
     c = "stitch/c_"
     N = helper.make_node
+    names, rates = ([], []) if whisper else taps_of(front)
+    level = []  # the stacks with slower frames, each frame repeated up to 50 fps
+    for i, (t, r) in enumerate(zip(names, rates)):
+        if r > 1:
+            consts.append(const("rate%d" % i, r))
+            level += [N("Div", ["stitch/range", c + "rate%d" % i], ["stitch/i%d" % i]), N("Gather", ["front/" + t, "stitch/i%d" % i], ["stitch/tap%d" % i], axis=0)]
+    if level:
+        consts += [const("first", 0), const("step", 1)]
+        level = [N("Shape", ["front/" + names[0]], ["stitch/long1"], start=0, end=1), N("Squeeze", ["stitch/long1"], ["stitch/long0"]),
+                 N("Range", [c + "first", "stitch/long0", c + "step"], ["stitch/range"]), *level]
     # taps (T, 1, d) -> (1, T, sum of d), its last frame twice more, cut to the shared encoder's frame count
     joint = [N("Identity", ["front/taps"], ["stitch/all"])] if whisper else [
-        N("Concat", ["front/" + t for t in TAPS], ["stitch/taps"], axis=2),
+        *level,
+        N("Concat", ["front/" + t if r == 1 else "stitch/tap%d" % i for i, (t, r) in enumerate(zip(names, rates))], ["stitch/taps"], axis=2),
         N("Transpose", ["stitch/taps"], ["stitch/all"], perm=[1, 0, 2]),
     ]
     joint += [
@@ -306,6 +344,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     for name in ("encoder", "front", "vocals", "out"):
         ap.add_argument(name)
+    ap.add_argument("--front-device", choices=("cuda", "cpu"), default="cuda", help="TinyASR en-es-it-pt is faster on the CPU")
     ap.add_argument("--hours", type=float, default=5)
     ap.add_argument("--steps", type=int, default=1200)
     ap.add_argument("--hold", type=float, default=0.2, help="share of songs kept out to measure the fit, 0 for none")
@@ -314,6 +353,8 @@ if __name__ == "__main__":
     torch.manual_seed(args.seed)
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     front = whisper_onnx(args.front, args.out) if Path(args.front).is_dir() else Path(args.front)
-    data = listen(args.encoder, front, args.vocals, args.hours)
+    t0 = time.time()
+    data = listen(args.encoder, front, args.vocals, args.hours, dev, args.front_device)
+    print("%d pieces heard in %.0f s" % (len(data), time.time() - t0), flush=True)
     fuse(args.encoder, front, train(data, args.steps, args.hold, dev), args.out)
     check(args.encoder, args.out, next(x for _, x in chunks(args.vocals, 1) if len(x) == CHUNK))
