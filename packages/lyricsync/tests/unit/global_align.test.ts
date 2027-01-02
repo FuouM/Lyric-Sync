@@ -2,10 +2,10 @@
 // The whole-song aligner on the synthetic two-line song of helpers/song.ts: hand-made boundary scores and phone posteriors.
 import { describe, expect, test } from 'bun:test';
 import { globalBoundaryTimes } from '../../src/engine/global_align.ts';
-import { boundaryGuide, GUIDED_DESIGN, GUIDED_DESIGN_BY_LANG, solveGuided } from '../../src/engine/guided.ts';
+import { boundaryGuide, solveGuided } from '../../src/engine/guided.ts';
 import type { ConsensusLine } from '../../src/engine/consensus.ts';
 import type { Anchors, BoundaryModelEvidence, NucleusResolver, Posteriorgram } from '../../src/types.ts';
-import { evidence, full, times } from '../helpers/song.ts';
+import { evidence, full, line, slicedLine0, times } from '../helpers/song.ts';
 
 const FRAMES = 1200;
 const TRUE_TIMES = [[1.0, 1.5, 2.0, 2.5, 3.0], [4.0, 4.5, 5.0, 5.5]];
@@ -84,10 +84,24 @@ describe('globalBoundaryTimes', () => {
 });
 
 describe('solveGuided with the whole-song aligner', () => {
-  test('is on for English and off for Japanese, where it was never measured', () => {
-    const globalPrior = (lang: 'en' | 'ja'): number => ({ ...GUIDED_DESIGN, ...GUIDED_DESIGN_BY_LANG[lang] }).globalPrior;
-    expect(globalPrior('en')).toBe(1);
-    expect(globalPrior('ja')).toBe(0);
+  // The forced aligner squeezes the held end of line 0 and starts line 1 inside it, 1.6 s early.
+  const slipped = (): ConsensusLine[] => [
+    line(0, 'hello world', [{ w: 'hello', syl: [1.0, 1.5, 2.0] }, { w: 'world', syl: [2.0, 2.2, 2.4] }]),
+    line(1, 'good night moon', [{ w: 'good', syl: [2.4, 4.5] }, { w: 'night', syl: [4.5, 5.0] }, { w: 'moon', syl: [5.0, 5.5] }]),
+  ];
+  const japanese = (fullBase: ConsensusLine[]) => evidence({ language: 'ja', fullBase, fullCombined: null, boundary: model(), posteriors: phones(inLines), nucleusFor: vowel });
+
+  test('a Japanese line that the forced aligner starts inside the held end of the line before goes back to its own start', () => {
+    const out = solveGuided({ evidence: japanese(slipped()), anchors: { version: 1, lines: {} }, sliced: {}, guide: boundaryGuide(model()), design: { beatSnapSec: 0 } }).lines;
+    expect(Math.abs(times(out, 1)[0]! - 4.0)).toBeLessThanOrEqual(0.05);
+    expect(Math.abs(times(out, 0)[3]! - 2.5)).toBeLessThanOrEqual(0.05);
+  });
+
+  test('a Japanese line pinned at both ends keeps the estimate of its own cut of the audio', () => {
+    const anchors: Anchors = { version: 1, lines: { '0': { start: 1.0, end: 3.0 } } };
+    const solve = (globalPrior: number) =>
+      solveGuided({ evidence: japanese(full()), anchors, sliced: { 0: { base: slicedLine0(), combined: null } }, guide: boundaryGuide(model()), design: { globalPrior } }).lines;
+    expect(times(solve(1), 0)).toEqual(times(solve(0), 0));
   });
 
   test('pinned boundaries stay exactly where the user put them', () => {

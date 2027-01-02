@@ -157,19 +157,21 @@ export const GUIDED_DESIGN = {
   /** Decoding: 0 = the single best path (Viterbi, fastest and most accurate on English songs); > 0 = minimum-expected-error path at that temperature. */
   mbrTemp: 0,
   /** 1 = the estimate the candidates are searched around comes from the whole-song aligner (global_align.ts) instead of the consensus of the two
-   *  forced aligners, which it takes as opinions. Measured on English only, so it is off for other languages. */
+   *  forced aligners, which it takes as opinions. */
   globalPrior: 0,
+  /** 1 = lines pinned at both ends take the whole-song aligner's estimate too; 0 = only the other lines do. */
+  globalAnchored: 1,
 } as const;
 
 /** The constants of one solve: GUIDED_DESIGN with any overrides (research sweeps). */
 export type GuidedDesign = Record<keyof typeof GUIDED_DESIGN, number>;
 
 /** Language-specific overrides derived from the 9-song ablation study (EN uses combined-model edges in free mode; JA trusts the boundary model
- *  more than generic HuBERT edge/HarmoF0 voters). globalPrior and its priorWeight come from the English pop benchmark in docs/guided.md, the
+ *  more than generic HuBERT edge/HarmoF0 voters). globalPrior and the English priorWeight come from the benchmarks in docs/guided.md, the
  *  Japanese mbrTemp from the Ritsu test songs. */
 export const GUIDED_DESIGN_BY_LANG: Record<'en' | 'ja', Partial<GuidedDesign>> = {
   en: { edge1FreeVote: 2, globalPrior: 1, priorWeight: 1 },
-  ja: { harmoVote: 0, edgeVote: 1.5, edge1Vote: 0, mbrTemp: 1 },
+  ja: { harmoVote: 0, edgeVote: 1.5, edge1Vote: 0, mbrTemp: 1, globalPrior: 1, globalAnchored: 0 },
 };
 
 const GUIDE_SCALE_BY_LANG: Record<'en' | 'ja', number> = {
@@ -522,14 +524,16 @@ export function solveGuided(input: Omit<SolveInput, 'weights'> & { guide: Bounda
     globalTimes = globalBoundaryTimes(rawConsensus, boundary, posteriors, nucleusFor, opinions, pins, input.align, input.startWindows);
   }
   let consensus = rawConsensus;
+  if (input.guide !== null && (globalTimes === null || D.globalAnchored === 0)) {
+    consensus = rescueLinesWithNeuralAlign(rawConsensus, linePins, boundary, { posteriors, nucleusFor, f0Hz, rmvpeNotes, harmoNotes }).lines;
+  }
   if (globalTimes !== null) {
-    consensus = rawConsensus.map((line, i) => {
-      const placed = writeBoundaryTimes(line, globalTimes[i]!);
+    consensus = consensus.map((line, i) => {
+      if (linePins[i]!.isAnchored && D.globalAnchored === 0) return line;
+      const placed = writeBoundaryTimes(rawConsensus[i]!, globalTimes[i]!);
       pinLineBoundaries(placed, pins[i]!);
       return placed;
     });
-  } else if (input.guide !== null) {
-    consensus = rescueLinesWithNeuralAlign(rawConsensus, linePins, boundary, { posteriors, nucleusFor, f0Hz, rmvpeNotes, harmoNotes }).lines;
   }
   const eighths = eighthGrid(ev.events, D);
   const order = linePins.map((_, i) => i).sort((a, b) => linePins[a]!.lineIndex - linePins[b]!.lineIndex);

@@ -42,12 +42,12 @@ Mean error in ms with the guided method, each error capped at 1 s, no beat snap 
 | the other 23 MUSDB18 test songs, nothing pinned / pinned | 78.9 / 47.0 | 76.9 / 44.7 |
 | breaked and breaked_retro, nothing pinned | 20.6 | 20.8 |
 | the same two, pinned, no beat snap | 22.1 and 19.4 | 23.4 and 19.7 |
-| suika_retro (Japanese), nothing pinned / pinned | 24.6 / 22.3 | 23.4 / 22.6 |
-| meltdown (Japanese Vocaloid song, times from its VSQ), nothing pinned / pinned | 32.3 / 34.6 | 32.2 / 26.1 |
+| suika_retro (Japanese), nothing pinned / pinned | 24.6 / 22.3 | 23.4 / 22.6 (24.5 nothing pinned with the whole-song aligner, below) |
+| meltdown (Japanese Vocaloid song, times from its VSQ), nothing pinned / pinned | 32.3 / 34.6 | 32.2 / 26.1 (31.0 nothing pinned with the whole-song aligner, below) |
 | 10 Ritsu test songs, nothing pinned | 6.6 | 6.85 |
 
 - With nothing pinned the differences are within the noise. Single songs move both ways: one of the 45 English songs goes from 152 to 244 ms, another from 129 to 81.
-- With nothing pinned, two line ends of meltdown come 1.1 s early; with HuBERT none was more than 0.2 s off.
+- With this encoder two line ends of meltdown came 1.1 s early; with HuBERT none was more than 0.2 s off. The whole-song aligner, used for Japanese since then ([guided.md](guided.md#whole-song-aligner)), repairs both. The table was measured without it.
 - **The other methods lose on breaked_retro**, nothing pinned: trained 14.2 -> 22.7 ms (its weights were fitted to this song with the HuBERT evidence), simple 20.0 -> 26.7, analytic 23.1 -> 34.3. On the other three annotated songs trained moves by -2.8 to +1.4 ms, simple by -5.9 to -1.4, analytic by +2.7 to +3.1.
 - A 194 s song goes through the encoder in 0.35 s instead of 1.5 on the GPU, and in 1.6 s instead of 18 on the CPU.
 
