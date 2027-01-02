@@ -145,3 +145,9 @@ Against the reference implementation this package was extracted from, beat and d
 bun test tests/unit     # WAV parsing, resample, spectrogram, postprocess, feature envelopes
 bun test tests/e2e      # real-model inference on a synthesized 120 BPM click track
 ```
+
+## Tap tempo
+
+`src/tap.ts` turns taps on a song into beats and a tempo, and `src/hits.ts` finds the drum hits and notes that taps are put on. They need
+no model and import nothing else, so a browser can load them on their own. Lyric-Sync's new-song wizard and Probable Audio Editor both
+use them. Each app makes its own bars from the beats, and brings its own FFT for `findHits`.
